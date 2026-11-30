@@ -37,7 +37,6 @@ const spinal_env_viewer_graph_service_1 = require("spinal-env-viewer-graph-servi
 const spinal_env_viewer_plugin_documentation_service_1 = require("spinal-env-viewer-plugin-documentation-service");
 const SpinalTimeSeries_1 = require("./SpinalTimeSeries");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
-const asyncGenToArray_1 = require("../utils/asyncGenToArray");
 const parseIntegerAttribute_1 = require("../utils/parseIntegerAttribute");
 const CONFIG_CATEGORY = 'default';
 const MAX_DAY_ATTRIBUTE = 'timeSeries maxDay';
@@ -103,13 +102,15 @@ class SpinalServiceTimeseries {
      */
     pushFromEndpoint(endpointNodeId, value) {
         return __awaiter(this, void 0, void 0, function* () {
+            // the time of the measure : finding the timeseries can wait for the hub
+            const date = Date.now();
             try {
                 const timeseries = yield this.getOrCreateTimeSeries(endpointNodeId);
                 let valueToPush = value;
                 if (typeof value === 'boolean') {
                     valueToPush = value ? 1 : 0;
                 }
-                yield timeseries.push(valueToPush);
+                yield timeseries.push(valueToPush, date);
             }
             catch (error) {
                 return false;
@@ -171,10 +172,9 @@ class SpinalServiceTimeseries {
         return __awaiter(this, void 0, void 0, function* () {
             let timeSeriesProm = this.timeSeriesDictionnary.get(endpointNodeId);
             if (timeSeriesProm === undefined) {
-                // cached before the first await: concurrent first calls must share the
-                // same creation, or each one adds its own hasTimeSeries child
-                timeSeriesProm = this.getConfigFormEndpoint(endpointNodeId).then((cfg) => new Promise(this.getOrCreateTimeSeriesProm(endpointNodeId, cfg)));
-                this.timeSeriesDictionnary.set(endpointNodeId, timeSeriesProm);
+                // kept before anything is awaited : the calls made meanwhile for the same
+                // endpoint wait for this one, instead of creating a timeseries each
+                timeSeriesProm = this.keep(endpointNodeId, this.loadOrCreateTimeSeries(endpointNodeId));
             }
             const timeSeries = yield timeSeriesProm;
             const applyMaxDay = yield this.getMaxDayApplier(endpointNodeId, timeSeries);
@@ -184,6 +184,38 @@ class SpinalServiceTimeseries {
             applyMaxDay === null || applyMaxDay === void 0 ? void 0 : applyMaxDay();
             return timeSeries;
         });
+    }
+    loadOrCreateTimeSeries(endpointNodeId) {
+        var _a, _b;
+        return __awaiter(this, void 0, void 0, function* () {
+            const cfg = yield this.getConfigFormEndpoint(endpointNodeId);
+            const children = yield spinal_env_viewer_graph_service_1.SpinalGraphService.getChildren(endpointNodeId, [
+                SpinalTimeSeries_1.SpinalTimeSeries.relationName,
+            ]);
+            if (children.length === 0) {
+                // create element
+                const timeSeries = new SpinalTimeSeries_1.SpinalTimeSeries((_a = cfg.initialBlockSize) !== null && _a !== void 0 ? _a : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, (_b = cfg.maxDay) !== null && _b !== void 0 ? _b : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY);
+                // create node
+                const node = spinal_env_viewer_graph_service_1.SpinalGraphService.createNode({ timeSeriesId: timeSeries.id.get() }, timeSeries);
+                // push node to parent
+                yield spinal_env_viewer_graph_service_1.SpinalGraphService.addChild(endpointNodeId, node, SpinalTimeSeries_1.SpinalTimeSeries.relationName, spinal_env_viewer_graph_service_1.SPINAL_RELATION_PTR_LST_TYPE);
+                return timeSeries;
+            }
+            const timeSeries = yield children[0].element.load();
+            // not timeSeries.setConfig: it needs both values (cfg may lack one)
+            yield applyTimeSeriesConfig(timeSeries, cfg);
+            return timeSeries;
+        });
+    }
+    /** keeps a timeseries loading, forgets it if it fails : the next call tries again */
+    keep(endpointNodeId, promise) {
+        this.timeSeriesDictionnary.set(endpointNodeId, promise);
+        promise.catch(() => {
+            if (this.timeSeriesDictionnary.get(endpointNodeId) === promise) {
+                this.timeSeriesDictionnary.delete(endpointNodeId);
+            }
+        });
+        return promise;
     }
     /**
      * Reads the config from the endpoint attributes of the category "default".
@@ -288,32 +320,6 @@ class SpinalServiceTimeseries {
             };
         });
     }
-    getOrCreateTimeSeriesProm(endpointNodeId, cfg) {
-        return (resolve) => __awaiter(this, void 0, void 0, function* () {
-            var _a, _b;
-            const children = yield spinal_env_viewer_graph_service_1.SpinalGraphService.getChildren(endpointNodeId, [
-                SpinalTimeSeries_1.SpinalTimeSeries.relationName,
-            ]);
-            let timeSeriesProm;
-            if (children.length === 0) {
-                // create element
-                const timeSeries = new SpinalTimeSeries_1.SpinalTimeSeries((_a = cfg.initialBlockSize) !== null && _a !== void 0 ? _a : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, (_b = cfg.maxDay) !== null && _b !== void 0 ? _b : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY);
-                timeSeriesProm = timeSeries;
-                // create node
-                const node = spinal_env_viewer_graph_service_1.SpinalGraphService.createNode({ timeSeriesId: timeSeries.id.get() }, timeSeries);
-                // push node to parent
-                yield spinal_env_viewer_graph_service_1.SpinalGraphService.addChild(endpointNodeId, node, SpinalTimeSeries_1.SpinalTimeSeries.relationName, spinal_env_viewer_graph_service_1.SPINAL_RELATION_PTR_LST_TYPE);
-            }
-            else {
-                const timeSeries = yield (children[0].element.load());
-                // not timeSeries.setConfig: it needs both values (cfg may lack one)
-                yield applyTimeSeriesConfig(timeSeries, cfg);
-                timeSeriesProm = timeSeries;
-            }
-            resolve(timeSeriesProm);
-            return timeSeriesProm;
-        });
-    }
     /**
      * @param {SpinalTimeSeries} timeseries
      * @return {Promise<SpinalDateValue>}
@@ -385,9 +391,7 @@ class SpinalServiceTimeseries {
             if (children.length === 0) {
                 return undefined;
             }
-            const prom = children[0].element.load();
-            this.timeSeriesDictionnary.set(endpointNodeId, prom);
-            return prom;
+            return this.keep(endpointNodeId, children[0].element.load());
         });
     }
     /**
@@ -424,7 +428,8 @@ class SpinalServiceTimeseries {
             const timeSeries = yield this.getTimeSeries(endpointNodeId);
             if (!timeSeries)
                 throw new Error('endpoint have no timeseries');
-            return (0, asyncGenToArray_1.asyncGenToArray)(yield this.getFromIntervalTimeGen(timeSeries, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end, includeLastBeforeStart));
+            // the array read : the same values, without going through the generator
+            return this.getFromIntervalTime(timeSeries, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end, includeLastBeforeStart);
         });
     }
     /**

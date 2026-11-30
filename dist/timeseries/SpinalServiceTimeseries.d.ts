@@ -43,6 +43,9 @@ export declare class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getOrCreateTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries>;
+    private loadOrCreateTimeSeries;
+    /** keeps a timeseries loading, forgets it if it fails : the next call tries again */
+    private keep;
     /**
      * Reads the config from the endpoint attributes of the category "default".
      * A missing attribute is created with its default value. A value present but
@@ -74,7 +77,6 @@ export declare class SpinalServiceTimeseries {
      */
     private getMaxDayApplier;
     private createMaxDayApplier;
-    private getOrCreateTimeSeriesProm;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @return {Promise<SpinalDateValue>}

@@ -30,7 +30,6 @@ import { attributeService } from 'spinal-env-viewer-plugin-documentation-service
 import { SpinalAttribute } from 'spinal-models-documentation';
 import { SpinalTimeSeries } from './SpinalTimeSeries';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
-import { asyncGenToArray } from '../utils/asyncGenToArray';
 import { parseIntegerAttribute } from '../utils/parseIntegerAttribute';
 import type { TimeSeriesEndpointCfg } from '../interfaces/TimeSeriesEndpointCfg';
 import type { TimeSeriesIntervalDate } from '../interfaces/TimeSeriesIntervalDate';
@@ -118,13 +117,15 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     value: number | boolean
   ): Promise<boolean> {
+    // the time of the measure : finding the timeseries can wait for the hub
+    const date = Date.now();
     try {
       const timeseries = await this.getOrCreateTimeSeries(endpointNodeId);
       let valueToPush = value;
       if (typeof value === 'boolean') {
         valueToPush = value ? 1 : 0;
       }
-      await timeseries.push(<number>valueToPush);
+      await timeseries.push(<number>valueToPush, date);
     } catch (error) {
       return false;
     }
@@ -187,15 +188,12 @@ export class SpinalServiceTimeseries {
   ): Promise<SpinalTimeSeries> {
     let timeSeriesProm = this.timeSeriesDictionnary.get(endpointNodeId);
     if (timeSeriesProm === undefined) {
-      // cached before the first await: concurrent first calls must share the
-      // same creation, or each one adds its own hasTimeSeries child
-      timeSeriesProm = this.getConfigFormEndpoint(endpointNodeId).then(
-        (cfg) =>
-          new Promise<SpinalTimeSeries>(
-            this.getOrCreateTimeSeriesProm(endpointNodeId, cfg)
-          )
+      // kept before anything is awaited : the calls made meanwhile for the same
+      // endpoint wait for this one, instead of creating a timeseries each
+      timeSeriesProm = this.keep(
+        endpointNodeId,
+        this.loadOrCreateTimeSeries(endpointNodeId)
       );
-      this.timeSeriesDictionnary.set(endpointNodeId, timeSeriesProm);
     }
     const timeSeries = await timeSeriesProm;
     const applyMaxDay = await this.getMaxDayApplier(endpointNodeId, timeSeries);
@@ -204,6 +202,53 @@ export class SpinalServiceTimeseries {
     // may have written a stale maxDay
     applyMaxDay?.();
     return timeSeries;
+  }
+
+  private async loadOrCreateTimeSeries(
+    endpointNodeId: EndpointId
+  ): Promise<SpinalTimeSeries> {
+    const cfg = await this.getConfigFormEndpoint(endpointNodeId);
+    const children = await SpinalGraphService.getChildren(endpointNodeId, [
+      SpinalTimeSeries.relationName,
+    ]);
+    if (children.length === 0) {
+      // create element
+      const timeSeries = new SpinalTimeSeries(
+        cfg.initialBlockSize ?? SpinalTimeSeriesConfig.INIT_BLOCK_SIZE,
+        cfg.maxDay ?? SpinalTimeSeriesConfig.MAX_DAY
+      );
+      // create node
+      const node = SpinalGraphService.createNode(
+        { timeSeriesId: timeSeries.id.get() },
+        timeSeries
+      );
+      // push node to parent
+      await SpinalGraphService.addChild(
+        endpointNodeId,
+        node,
+        SpinalTimeSeries.relationName,
+        SPINAL_RELATION_PTR_LST_TYPE
+      );
+      return timeSeries;
+    }
+    const timeSeries = await (<Promise<SpinalTimeSeries>>children[0].element.load());
+    // not timeSeries.setConfig: it needs both values (cfg may lack one)
+    await applyTimeSeriesConfig(timeSeries, cfg);
+    return timeSeries;
+  }
+
+  /** keeps a timeseries loading, forgets it if it fails : the next call tries again */
+  private keep(
+    endpointNodeId: EndpointId,
+    promise: Promise<SpinalTimeSeries>
+  ): Promise<SpinalTimeSeries> {
+    this.timeSeriesDictionnary.set(endpointNodeId, promise);
+    promise.catch(() => {
+      if (this.timeSeriesDictionnary.get(endpointNodeId) === promise) {
+        this.timeSeriesDictionnary.delete(endpointNodeId);
+      }
+    });
+    return promise;
   }
 
   /**
@@ -343,50 +388,6 @@ export class SpinalServiceTimeseries {
     };
   }
 
-  private getOrCreateTimeSeriesProm(
-    endpointNodeId: string,
-    cfg: Partial<TimeSeriesEndpointCfg>
-  ): (
-    resolve: (value: SpinalTimeSeries | PromiseLike<SpinalTimeSeries>) => void,
-    reject: (reason?: any) => void
-  ) => void {
-    return async (resolve) => {
-      const children = await SpinalGraphService.getChildren(endpointNodeId, [
-        SpinalTimeSeries.relationName,
-      ]);
-      let timeSeriesProm: SpinalTimeSeries | PromiseLike<SpinalTimeSeries>;
-      if (children.length === 0) {
-        // create element
-        const timeSeries = new SpinalTimeSeries(
-          cfg.initialBlockSize ?? SpinalTimeSeriesConfig.INIT_BLOCK_SIZE,
-          cfg.maxDay ?? SpinalTimeSeriesConfig.MAX_DAY
-        );
-        timeSeriesProm = timeSeries;
-        // create node
-        const node = SpinalGraphService.createNode(
-          { timeSeriesId: timeSeries.id.get() },
-          timeSeries
-        );
-        // push node to parent
-        await SpinalGraphService.addChild(
-          endpointNodeId,
-          node,
-          SpinalTimeSeries.relationName,
-          SPINAL_RELATION_PTR_LST_TYPE
-        );
-      } else {
-        const timeSeries = await (<Promise<SpinalTimeSeries>>(
-          children[0].element.load()
-        ));
-        // not timeSeries.setConfig: it needs both values (cfg may lack one)
-        await applyTimeSeriesConfig(timeSeries, cfg);
-        timeSeriesProm = timeSeries;
-      }
-      resolve(timeSeriesProm);
-      return timeSeriesProm;
-    };
-  }
-
   /**
    * @param {SpinalTimeSeries} timeseries
    * @return {Promise<SpinalDateValue>}
@@ -480,9 +481,10 @@ export class SpinalServiceTimeseries {
     if (children.length === 0) {
       return undefined;
     }
-    const prom = <Promise<SpinalTimeSeries>>children[0].element.load();
-    this.timeSeriesDictionnary.set(endpointNodeId, prom);
-    return prom;
+    return this.keep(
+      endpointNodeId,
+      <Promise<SpinalTimeSeries>>children[0].element.load()
+    );
   }
 
   /**
@@ -525,13 +527,12 @@ export class SpinalServiceTimeseries {
   ): Promise<SpinalDateValue[]> {
     const timeSeries = await this.getTimeSeries(endpointNodeId);
     if (!timeSeries) throw new Error('endpoint have no timeseries');
-    return asyncGenToArray<SpinalDateValue>(
-      await this.getFromIntervalTimeGen(
-        timeSeries,
-        timeSeriesIntervalDate.start,
-        timeSeriesIntervalDate.end,
-        includeLastBeforeStart
-      )
+    // the array read : the same values, without going through the generator
+    return this.getFromIntervalTime(
+      timeSeries,
+      timeSeriesIntervalDate.start,
+      timeSeriesIntervalDate.end,
+      includeLastBeforeStart
     );
   }
 
