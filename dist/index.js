@@ -49,4 +49,5 @@ __exportStar(require("./timeseries/SpinalTimeSeriesArchive"), exports);
 __exportStar(require("./timeseries/SpinalTimeSeries"), exports);
 __exportStar(require("./SpinalTimeSeriesConfig"), exports);
 __exportStar(require("./utils/asyncGenToArray"), exports);
+__exportStar(require("./utils/parseIntegerAttribute"), exports);
 //# sourceMappingURL=index.js.map

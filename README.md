@@ -41,3 +41,11 @@ getMax(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDat
 getMin(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate): Promise<number>;
 getSum(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate): Promise<number>;
 ```
+
+
+## Test
+
+On node 24+ test with :
+```
+NODE_OPTIONS=--no-experimental-strip-types npx mocha --require ts-node/register 'test/**/*.ts'
+```

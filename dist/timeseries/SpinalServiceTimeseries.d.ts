@@ -7,6 +7,7 @@ type EndpointId = string;
  */
 export declare class SpinalServiceTimeseries {
     private timeSeriesDictionnary;
+    private maxDayBindings;
     /**
      *Creates an instance of SpinalServiceTimeseries.
      * @memberof SpinalServiceTimeseries
@@ -34,12 +35,42 @@ export declare class SpinalServiceTimeseries {
      */
     hasTimeSeries(endpointNodeId: EndpointId): Promise<boolean>;
     /**
+     * Also keeps the time series `maxDay` bound to the endpoint attribute
+     * "timeSeries maxDay" (see bindMaxDayToEndpoint), whoever loaded it first.
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
      */
     getOrCreateTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries>;
+    /**
+     * Reads the config from the endpoint attributes of the category "default".
+     * A missing attribute is created with its default value. A value present but
+     * invalid is left untouched, reported and returned as undefined: a new time
+     * series then gets the default, an existing one keeps its own value.
+     * @private
+     * @param {EndpointId} endpointNodeId
+     * @return {*}  {Promise<Partial<TimeSeriesEndpointCfg>>}
+     * @memberof SpinalServiceTimeseries
+     */
     private getConfigFormEndpoint;
+    /**
+     * Keeps `timeSeries.maxDay` equal to the endpoint attribute "timeSeries maxDay"
+     * (a string), which is the source of truth. It is applied now, then each time
+     * the endpoint's "default" attribute category changes: value edited or
+     * replaced, attribute deleted then created again. A value that is not an
+     * integer is ignored and the current one kept: `Number('')` is 0, and a
+     * `maxDay` of 0 clears the archive.
+     *
+     * Installed once per endpoint. One-way only: a direct change of
+     * `timeSeries.maxDay` is overwritten by the next change of the attribute.
+     * @private
+     * @param {EndpointId} endpointNodeId
+     * @param {SpinalTimeSeries} timeSeries
+     * @return {*}  {Promise<void>} never rejects, a failure is retried on the next call
+     * @memberof SpinalServiceTimeseries
+     */
+    private bindMaxDayToEndpoint;
+    private createMaxDayBinding;
     private getOrCreateTimeSeriesProm;
     /**
      * @param {SpinalTimeSeries} timeseries
