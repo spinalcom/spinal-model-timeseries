@@ -93,7 +93,7 @@ class SpinalServiceTimeseries {
      */
     constructor() {
         this.timeSeriesDictionnary = new Map();
-        this.maxDayBindings = new Map();
+        this.maxDayAppliers = new Map();
     }
     /**
      * @param {EndpointId} endpointNodeId
@@ -160,8 +160,9 @@ class SpinalServiceTimeseries {
         });
     }
     /**
-     * Also keeps the time series `maxDay` bound to the endpoint attribute
-     * "timeSeries maxDay" (see bindMaxDayToEndpoint), whoever loaded it first.
+     * Also sets the time series `maxDay` from the endpoint attribute
+     * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
+     * time series first.
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
@@ -176,7 +177,11 @@ class SpinalServiceTimeseries {
                 this.timeSeriesDictionnary.set(endpointNodeId, timeSeriesProm);
             }
             const timeSeries = yield timeSeriesProm;
-            yield this.bindMaxDayToEndpoint(endpointNodeId, timeSeries);
+            const applyMaxDay = yield this.getMaxDayApplier(endpointNodeId, timeSeries);
+            // on each call, as the caller is about to write and the purge reads maxDay:
+            // the attribute may have changed since the last call, or another program
+            // may have written a stale maxDay
+            applyMaxDay === null || applyMaxDay === void 0 ? void 0 : applyMaxDay();
             return timeSeries;
         });
     }
@@ -223,44 +228,47 @@ class SpinalServiceTimeseries {
         });
     }
     /**
-     * Keeps `timeSeries.maxDay` equal to the endpoint attribute "timeSeries maxDay"
-     * (a string), which is the source of truth. It is applied now, then each time
-     * the endpoint's "default" attribute category changes: value edited or
-     * replaced, attribute deleted then created again. A value that is not an
-     * integer is ignored and the current one kept: `Number('')` is 0, and a
-     * `maxDay` of 0 clears the archive.
+     * The function that sets `timeSeries.maxDay` from the endpoint attribute
+     * "timeSeries maxDay" (a string), which is the source of truth. It looks the
+     * attribute up by label on each call, so it follows a value edited or
+     * replaced, and an attribute deleted then created again. A value that is not
+     * an integer is ignored and the current one kept (`Number('')` is 0, and a
+     * `maxDay` of 0 clears the archive); it is reported once, not on each call.
      *
-     * Installed once per endpoint. One-way only: a direct change of
-     * `timeSeries.maxDay` is overwritten by the next change of the attribute.
+     * Created once per endpoint. `maxDay` itself is not watched: it may differ
+     * from the attribute until the next call, which is fine as the purge only
+     * runs on writes.
      * @private
      * @param {EndpointId} endpointNodeId
      * @param {SpinalTimeSeries} timeSeries
-     * @return {*}  {Promise<void>} never rejects, a failure is retried on the next call
+     * @return {*}  {Promise<(() => void) | undefined>} undefined if the attribute
+     * category cannot be read (the next call tries again). Never rejects.
      * @memberof SpinalServiceTimeseries
      */
-    bindMaxDayToEndpoint(endpointNodeId, timeSeries) {
-        let binding = this.maxDayBindings.get(endpointNodeId);
-        if (binding === undefined) {
-            binding = this.createMaxDayBinding(endpointNodeId, timeSeries).catch((error) => {
+    getMaxDayApplier(endpointNodeId, timeSeries) {
+        let applier = this.maxDayAppliers.get(endpointNodeId);
+        if (applier === undefined) {
+            applier = this.createMaxDayApplier(endpointNodeId, timeSeries).catch((error) => {
                 // runs after the set below: the next call tries again
-                this.maxDayBindings.delete(endpointNodeId);
-                console.warn(`[spinal-model-timeseries] cannot bind "${MAX_DAY_ATTRIBUTE}" of endpoint ${endpointNodeId}:`, error);
+                this.maxDayAppliers.delete(endpointNodeId);
+                console.warn(`[spinal-model-timeseries] cannot read "${MAX_DAY_ATTRIBUTE}" of endpoint ${endpointNodeId}:`, error);
+                return undefined;
             });
-            this.maxDayBindings.set(endpointNodeId, binding);
+            this.maxDayAppliers.set(endpointNodeId, applier);
         }
-        return binding;
+        return applier;
     }
-    createMaxDayBinding(endpointNodeId, timeSeries) {
+    createMaxDayApplier(endpointNodeId, timeSeries) {
         return __awaiter(this, void 0, void 0, function* () {
             const node = spinal_env_viewer_graph_service_1.SpinalGraphService.getRealNode(endpointNodeId);
             if (node === undefined) {
                 throw new Error('endpoint node not found in SpinalGraphService');
             }
-            // created if missing, so that an attribute added later is still followed
+            // created if missing, so that an attribute added later lands in this list
             const category = yield spinal_env_viewer_plugin_documentation_service_1.attributeService.addCategoryAttribute(node, CONFIG_CATEGORY);
             const attributes = category.element;
             let lastInvalidValue;
-            const apply = () => {
+            return () => {
                 var _a;
                 const attr = findAttributeByLabel(attributes, MAX_DAY_ATTRIBUTE);
                 if (attr === undefined)
@@ -268,7 +276,7 @@ class SpinalServiceTimeseries {
                 const raw = (_a = attr.value) === null || _a === void 0 ? void 0 : _a.get();
                 const maxDay = (0, parseIntegerAttribute_1.parseIntegerAttribute)(raw);
                 if (maxDay === undefined) {
-                    // the bind fires on any change of the category: report a value once
+                    // called before each write: report a value once
                     if (raw !== lastInvalidValue) {
                         warnInvalidAttribute(endpointNodeId, MAX_DAY_ATTRIBUTE, raw);
                     }
@@ -276,12 +284,8 @@ class SpinalServiceTimeseries {
                     return;
                 }
                 lastInvalidValue = undefined;
-                // no-op if equal: processes holding the same bind do not trigger each other
                 setTimeSeriesMaxDay(timeSeries, maxDay);
             };
-            // binds only run on the next tick: apply now, for an insert in this tick
-            apply();
-            attributes.bind(apply, false);
         });
     }
     getOrCreateTimeSeriesProm(endpointNodeId, cfg) {

@@ -36,9 +36,13 @@ import {
 const MAX_DAY = 'timeSeries maxDay';
 const DAY_MS = 86400000;
 
-/** connectorjs runs binds on a timer: wait for them */
-const tick = (): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, 10));
+/** `maxDay` as a write sees it: every write starts with getOrCreateTimeSeries */
+async function maxDayAtWrite(
+  service: SpinalServiceTimeseries,
+  id: string
+): Promise<number> {
+  return (await service.getOrCreateTimeSeries(id)).maxDay.get();
+}
 
 async function createEndpoint(maxDay?: string) {
   const id: string = SpinalGraphService.createNode(
@@ -95,7 +99,7 @@ describe('parseIntegerAttribute', () => {
   });
 });
 
-describe('SpinalServiceTimeseries "timeSeries maxDay" binding', () => {
+describe('SpinalServiceTimeseries "timeSeries maxDay" attribute', () => {
   const warnings: string[] = [];
   const consoleWarn = console.warn;
   const oldDate = () => Date.now() - 30 * DAY_MS;
@@ -128,63 +132,55 @@ describe('SpinalServiceTimeseries "timeSeries maxDay" binding', () => {
     assert.strictEqual(timeSeries.maxDay.get(), 2);
 
     await setAttribute(node, MAX_DAY, '-1');
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), -1);
-
     const date = oldDate();
     assert.strictEqual(await service.insertFromEndpoint(id, 1, date), true);
+
+    assert.strictEqual(timeSeries.maxDay.get(), -1);
     assert.strictEqual(await countPointsSince(timeSeries, date - 1000), 1);
   });
 
-  it('follows each valid edit and ignores invalid values', async () => {
+  it('follows each valid edit at the next write and ignores invalid values', async () => {
     const service = new SpinalServiceTimeseries();
     const { id, node } = await createEndpoint('-1');
-    const timeSeries = await service.getOrCreateTimeSeries(id);
+    await service.getOrCreateTimeSeries(id);
 
     await setAttribute(node, MAX_DAY, '5');
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), 5);
+    assert.strictEqual(await maxDayAtWrite(service, id), 5);
 
     for (const invalid of ['', 'abc', '2.5']) {
       await setAttribute(node, MAX_DAY, invalid);
-      await tick();
-      assert.strictEqual(timeSeries.maxDay.get(), 5, `after "${invalid}"`);
+      assert.strictEqual(
+        await maxDayAtWrite(service, id),
+        5,
+        `after "${invalid}"`
+      );
     }
     assert.strictEqual(warnings.length, 3);
 
-    // the bind fires on any change of the category: no new warning for the same value
-    await setAttribute(node, 'another attribute', 'x');
-    await tick();
-    assert.strictEqual(warnings.length, 3);
-
     (await getAttribute(node, MAX_DAY)).value.set(' 7 ');
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), 7);
+    assert.strictEqual(await maxDayAtWrite(service, id), 7);
   });
 
   it('follows the attribute when its value model is replaced or the attribute re-created', async () => {
     const service = new SpinalServiceTimeseries();
     const { id, node } = await createEndpoint('-1');
-    const timeSeries = await service.getOrCreateTimeSeries(id);
+    await service.getOrCreateTimeSeries(id);
     const attr = await getAttribute(node, MAX_DAY);
 
     attr.mod_attr('value', new Val(3));
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), 3);
+    assert.strictEqual(await maxDayAtWrite(service, id), 3);
 
     // setValue on a value that is not a Str replaces it with a new Str
     attr.setValue('4');
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), 4);
+    assert.strictEqual(await maxDayAtWrite(service, id), 4);
 
     const category = await attributeService.getCategoryByName(node, 'default');
     category.element.remove(attr);
     await setAttribute(node, MAX_DAY, '9');
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), 9);
+    assert.strictEqual(await maxDayAtWrite(service, id), 9);
   });
 
-  it('applies the attribute at once to a time series first loaded by a read', async () => {
+  it('applies the attribute on the first write to a time series first loaded by a read', async () => {
     // time series created by another service, then its model maxDay made stale
     const other = new SpinalServiceTimeseries();
     const { id } = await createEndpoint('-1');
@@ -195,26 +191,42 @@ describe('SpinalServiceTimeseries "timeSeries maxDay" binding', () => {
     assert.strictEqual(await service.getTimeSeries(id), timeSeries);
     assert.strictEqual(timeSeries.maxDay.get(), 2);
 
-    // no tick: an insert in the same tick must already use the attribute
     const date = oldDate();
     assert.strictEqual(await service.insertFromEndpoint(id, 1, date), true);
     assert.strictEqual(timeSeries.maxDay.get(), -1);
     assert.strictEqual(await countPointsSince(timeSeries, date - 1000), 1);
   });
 
-  it('installs a single bind per endpoint', async () => {
+  it('re-applies the attribute before each write, over a stale maxDay from another program', async () => {
+    const service = new SpinalServiceTimeseries();
+    const { id } = await createEndpoint('-1');
+    const timeSeries = await service.getOrCreateTimeSeries(id);
+    const date = oldDate();
+
+    // a stale value received from another program, the attribute unchanged
+    timeSeries.maxDay.set(2);
+    assert.strictEqual(await service.insertFromEndpoint(id, 1, date), true);
+    assert.strictEqual(timeSeries.maxDay.get(), -1);
+    assert.strictEqual(await countPointsSince(timeSeries, date - 1000), 1);
+
+    timeSeries.maxDay.set(2);
+    assert.strictEqual(await service.pushFromEndpoint(id, 2), true);
+    assert.strictEqual(timeSeries.maxDay.get(), -1);
+    assert.strictEqual(await countPointsSince(timeSeries, date - 1000), 2);
+  });
+
+  it('reports an invalid attribute once, not on each write', async () => {
     const service = new SpinalServiceTimeseries();
     const { id, node } = await createEndpoint('-1');
-    const category = await attributeService.getCategoryByName(node, 'default');
-    const before = category.element._processes.length;
+    const timeSeries = await service.getOrCreateTimeSeries(id);
 
-    await Promise.all([
-      service.getOrCreateTimeSeries(id),
-      service.getOrCreateTimeSeries(id),
-    ]);
-    await service.getOrCreateTimeSeries(id);
+    await setAttribute(node, MAX_DAY, 'abc');
+    for (let index = 0; index < 3; index += 1) {
+      assert.strictEqual(await service.pushFromEndpoint(id, index), true);
+    }
 
-    assert.strictEqual(category.element._processes.length, before + 1);
+    assert.strictEqual(timeSeries.maxDay.get(), -1);
+    assert.strictEqual(warnings.length, 1);
   });
 
   it('concurrent first calls create a single time series', async () => {
@@ -278,22 +290,19 @@ describe('SpinalServiceTimeseries "timeSeries maxDay" binding', () => {
       setMaxDay: undefined,
     });
     await setAttribute(node, MAX_DAY, 'abc');
-    await tick();
 
     const service = new SpinalServiceTimeseries();
     assert.strictEqual(await service.getOrCreateTimeSeries(id), timeSeries);
     assert.strictEqual(timeSeries.maxDay.get(), -1);
 
     await setAttribute(node, MAX_DAY, '5');
-    await tick();
-    assert.strictEqual(timeSeries.maxDay.get(), 5);
+    assert.strictEqual(await maxDayAtWrite(service, id), 5);
   });
 
   it('never overwrites an invalid attribute: existing time series keep their value', async () => {
     const { id, node } = await createEndpoint('-1');
     await new SpinalServiceTimeseries().getOrCreateTimeSeries(id);
     await setAttribute(node, MAX_DAY, '');
-    await tick();
 
     // fresh service, as after a restart
     const timeSeries = await new SpinalServiceTimeseries().getOrCreateTimeSeries(id);

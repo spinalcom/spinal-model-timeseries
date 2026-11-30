@@ -7,7 +7,7 @@ type EndpointId = string;
  */
 export declare class SpinalServiceTimeseries {
     private timeSeriesDictionnary;
-    private maxDayBindings;
+    private maxDayAppliers;
     /**
      *Creates an instance of SpinalServiceTimeseries.
      * @memberof SpinalServiceTimeseries
@@ -35,8 +35,9 @@ export declare class SpinalServiceTimeseries {
      */
     hasTimeSeries(endpointNodeId: EndpointId): Promise<boolean>;
     /**
-     * Also keeps the time series `maxDay` bound to the endpoint attribute
-     * "timeSeries maxDay" (see bindMaxDayToEndpoint), whoever loaded it first.
+     * Also sets the time series `maxDay` from the endpoint attribute
+     * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
+     * time series first.
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
@@ -54,23 +55,25 @@ export declare class SpinalServiceTimeseries {
      */
     private getConfigFormEndpoint;
     /**
-     * Keeps `timeSeries.maxDay` equal to the endpoint attribute "timeSeries maxDay"
-     * (a string), which is the source of truth. It is applied now, then each time
-     * the endpoint's "default" attribute category changes: value edited or
-     * replaced, attribute deleted then created again. A value that is not an
-     * integer is ignored and the current one kept: `Number('')` is 0, and a
-     * `maxDay` of 0 clears the archive.
+     * The function that sets `timeSeries.maxDay` from the endpoint attribute
+     * "timeSeries maxDay" (a string), which is the source of truth. It looks the
+     * attribute up by label on each call, so it follows a value edited or
+     * replaced, and an attribute deleted then created again. A value that is not
+     * an integer is ignored and the current one kept (`Number('')` is 0, and a
+     * `maxDay` of 0 clears the archive); it is reported once, not on each call.
      *
-     * Installed once per endpoint. One-way only: a direct change of
-     * `timeSeries.maxDay` is overwritten by the next change of the attribute.
+     * Created once per endpoint. `maxDay` itself is not watched: it may differ
+     * from the attribute until the next call, which is fine as the purge only
+     * runs on writes.
      * @private
      * @param {EndpointId} endpointNodeId
      * @param {SpinalTimeSeries} timeSeries
-     * @return {*}  {Promise<void>} never rejects, a failure is retried on the next call
+     * @return {*}  {Promise<(() => void) | undefined>} undefined if the attribute
+     * category cannot be read (the next call tries again). Never rejects.
      * @memberof SpinalServiceTimeseries
      */
-    private bindMaxDayToEndpoint;
-    private createMaxDayBinding;
+    private getMaxDayApplier;
+    private createMaxDayApplier;
     private getOrCreateTimeSeriesProm;
     /**
      * @param {SpinalTimeSeries} timeseries
