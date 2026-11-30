@@ -7,6 +7,7 @@ type EndpointId = string;
  */
 export declare class SpinalServiceTimeseries {
     private timeSeriesDictionnary;
+    private maxDayAppliers;
     /**
      *Creates an instance of SpinalServiceTimeseries.
      * @memberof SpinalServiceTimeseries
@@ -34,6 +35,9 @@ export declare class SpinalServiceTimeseries {
      */
     hasTimeSeries(endpointNodeId: EndpointId): Promise<boolean>;
     /**
+     * Also sets the time series `maxDay` from the endpoint attribute
+     * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
+     * time series first.
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
@@ -42,7 +46,37 @@ export declare class SpinalServiceTimeseries {
     private loadOrCreateTimeSeries;
     /** keeps a timeseries loading, forgets it if it fails : the next call tries again */
     private keep;
+    /**
+     * Reads the config from the endpoint attributes of the category "default".
+     * A missing attribute is created with its default value. A value present but
+     * invalid is left untouched, reported and returned as undefined: a new time
+     * series then gets the default, an existing one keeps its own value.
+     * @private
+     * @param {EndpointId} endpointNodeId
+     * @return {*}  {Promise<Partial<TimeSeriesEndpointCfg>>}
+     * @memberof SpinalServiceTimeseries
+     */
     private getConfigFormEndpoint;
+    /**
+     * The function that sets `timeSeries.maxDay` from the endpoint attribute
+     * "timeSeries maxDay" (a string), which is the source of truth. It looks the
+     * attribute up by label on each call, so it follows a value edited or
+     * replaced, and an attribute deleted then created again. A value that is not
+     * an integer is ignored and the current one kept (`Number('')` is 0, and a
+     * `maxDay` of 0 clears the archive); it is reported once, not on each call.
+     *
+     * Created once per endpoint. `maxDay` itself is not watched: it may differ
+     * from the attribute until the next call, which is fine as the purge only
+     * runs on writes.
+     * @private
+     * @param {EndpointId} endpointNodeId
+     * @param {SpinalTimeSeries} timeSeries
+     * @return {*}  {Promise<(() => void) | undefined>} undefined if the attribute
+     * category cannot be read (the next call tries again). Never rejects.
+     * @memberof SpinalServiceTimeseries
+     */
+    private getMaxDayApplier;
+    private createMaxDayApplier;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @return {Promise<SpinalDateValue>}

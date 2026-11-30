@@ -37,6 +37,51 @@ const spinal_env_viewer_graph_service_1 = require("spinal-env-viewer-graph-servi
 const spinal_env_viewer_plugin_documentation_service_1 = require("spinal-env-viewer-plugin-documentation-service");
 const SpinalTimeSeries_1 = require("./SpinalTimeSeries");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
+const parseIntegerAttribute_1 = require("../utils/parseIntegerAttribute");
+const CONFIG_CATEGORY = 'default';
+const MAX_DAY_ATTRIBUTE = 'timeSeries maxDay';
+const INITIAL_BLOCK_SIZE_ATTRIBUTE = 'timeSeries initialBlockSize';
+/**
+ * First attribute with this label, as updated by the documentation service.
+ * Works on an array or on the Lst of a category.
+ */
+function findAttributeByLabel(attributes, label) {
+    var _a;
+    const list = attributes;
+    for (let index = 0; index < list.length; index += 1) {
+        const attr = list[index];
+        if (((_a = attr === null || attr === void 0 ? void 0 : attr.label) === null || _a === void 0 ? void 0 : _a.get().toString().trim()) === label)
+            return attr;
+    }
+    return undefined;
+}
+/*
+ * The two functions below only use model fields that every version of
+ * SpinalTimeSeries has. connectorjs keeps the first class registered under a
+ * name: when an older copy of this library is loaded first, the time series
+ * loaded from the hub are instances of that older class.
+ */
+function setTimeSeriesMaxDay(timeSeries, maxDay) {
+    if (typeof timeSeries.maxDay === 'undefined') {
+        timeSeries.add_attr('maxDay', maxDay);
+    }
+    else
+        timeSeries.maxDay.set(maxDay); // no-op if equal
+}
+/** Applies the defined values only, an undefined one is left unchanged. */
+function applyTimeSeriesConfig(timeSeries, cfg) {
+    return __awaiter(this, void 0, void 0, function* () {
+        if (cfg.initialBlockSize !== undefined) {
+            const archive = yield timeSeries.getArchive();
+            archive.initialBlockSize.set(cfg.initialBlockSize);
+        }
+        if (cfg.maxDay !== undefined)
+            setTimeSeriesMaxDay(timeSeries, cfg.maxDay);
+    });
+}
+function warnInvalidAttribute(endpointNodeId, label, raw) {
+    console.warn(`[spinal-model-timeseries] endpoint ${endpointNodeId}: "${label}" = "${raw}" is not a valid integer, ignored`);
+}
 /**
  * @class SpinalServiceTimeseries
  */
@@ -47,6 +92,7 @@ class SpinalServiceTimeseries {
      */
     constructor() {
         this.timeSeriesDictionnary = new Map();
+        this.maxDayAppliers = new Map();
     }
     /**
      * @param {EndpointId} endpointNodeId
@@ -115,19 +161,32 @@ class SpinalServiceTimeseries {
         });
     }
     /**
+     * Also sets the time series `maxDay` from the endpoint attribute
+     * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
+     * time series first.
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
      */
     getOrCreateTimeSeries(endpointNodeId) {
-        if (this.timeSeriesDictionnary.has(endpointNodeId)) {
-            return this.timeSeriesDictionnary.get(endpointNodeId);
-        }
-        // kept before anything is awaited : the calls made meanwhile for the same
-        // endpoint wait for this one, instead of creating a timeseries each
-        return this.keep(endpointNodeId, this.loadOrCreateTimeSeries(endpointNodeId));
+        return __awaiter(this, void 0, void 0, function* () {
+            let timeSeriesProm = this.timeSeriesDictionnary.get(endpointNodeId);
+            if (timeSeriesProm === undefined) {
+                // kept before anything is awaited : the calls made meanwhile for the same
+                // endpoint wait for this one, instead of creating a timeseries each
+                timeSeriesProm = this.keep(endpointNodeId, this.loadOrCreateTimeSeries(endpointNodeId));
+            }
+            const timeSeries = yield timeSeriesProm;
+            const applyMaxDay = yield this.getMaxDayApplier(endpointNodeId, timeSeries);
+            // on each call, as the caller is about to write and the purge reads maxDay:
+            // the attribute may have changed since the last call, or another program
+            // may have written a stale maxDay
+            applyMaxDay === null || applyMaxDay === void 0 ? void 0 : applyMaxDay();
+            return timeSeries;
+        });
     }
     loadOrCreateTimeSeries(endpointNodeId) {
+        var _a, _b;
         return __awaiter(this, void 0, void 0, function* () {
             const cfg = yield this.getConfigFormEndpoint(endpointNodeId);
             const children = yield spinal_env_viewer_graph_service_1.SpinalGraphService.getChildren(endpointNodeId, [
@@ -135,7 +194,7 @@ class SpinalServiceTimeseries {
             ]);
             if (children.length === 0) {
                 // create element
-                const timeSeries = new SpinalTimeSeries_1.SpinalTimeSeries(cfg.initialBlockSize, cfg.maxDay);
+                const timeSeries = new SpinalTimeSeries_1.SpinalTimeSeries((_a = cfg.initialBlockSize) !== null && _a !== void 0 ? _a : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, (_b = cfg.maxDay) !== null && _b !== void 0 ? _b : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY);
                 // create node
                 const node = spinal_env_viewer_graph_service_1.SpinalGraphService.createNode({ timeSeriesId: timeSeries.id.get() }, timeSeries);
                 // push node to parent
@@ -143,7 +202,8 @@ class SpinalServiceTimeseries {
                 return timeSeries;
             }
             const timeSeries = yield children[0].element.load();
-            yield timeSeries.setConfig(cfg.initialBlockSize, cfg.maxDay);
+            // not timeSeries.setConfig: it needs both values (cfg may lack one)
+            yield applyTimeSeriesConfig(timeSeries, cfg);
             return timeSeries;
         });
     }
@@ -157,54 +217,107 @@ class SpinalServiceTimeseries {
         });
         return promise;
     }
+    /**
+     * Reads the config from the endpoint attributes of the category "default".
+     * A missing attribute is created with its default value. A value present but
+     * invalid is left untouched, reported and returned as undefined: a new time
+     * series then gets the default, an existing one keeps its own value.
+     * @private
+     * @param {EndpointId} endpointNodeId
+     * @return {*}  {Promise<Partial<TimeSeriesEndpointCfg>>}
+     * @memberof SpinalServiceTimeseries
+     */
     getConfigFormEndpoint(endpointNodeId) {
         return __awaiter(this, void 0, void 0, function* () {
             try {
                 const node = spinal_env_viewer_graph_service_1.SpinalGraphService.getRealNode(endpointNodeId);
-                const cat = yield spinal_env_viewer_plugin_documentation_service_1.attributeService.getCategoryByName(node, 'default');
+                const cat = yield spinal_env_viewer_plugin_documentation_service_1.attributeService.getCategoryByName(node, CONFIG_CATEGORY);
                 const attrs = yield spinal_env_viewer_plugin_documentation_service_1.attributeService.getAttributesByCategory(node, cat);
-                let maxDay = null;
-                let initialBlockSize = null;
-                // the values stored, to only write the attributes that need it
-                let storedMaxDay = null;
-                let storedInitialBlockSize = null;
-                for (const attr of attrs) {
-                    switch (attr.label.get()) {
-                        case 'timeSeries maxDay':
-                            storedMaxDay = attr.value.get().toString();
-                            maxDay = parseInt(storedMaxDay);
-                            break;
-                        case 'timeSeries initialBlockSize':
-                            storedInitialBlockSize = attr.value.get().toString();
-                            initialBlockSize = parseInt(storedInitialBlockSize);
-                            break;
-                        default:
-                            break;
+                const readOrCreate = (label, defaultValue, isValid) => __awaiter(this, void 0, void 0, function* () {
+                    var _a;
+                    const attr = findAttributeByLabel(attrs, label);
+                    if (attr === undefined) {
+                        yield spinal_env_viewer_plugin_documentation_service_1.attributeService.addAttributeByCategoryName(node, CONFIG_CATEGORY, label, defaultValue.toString());
+                        return defaultValue;
                     }
-                }
-                maxDay = maxDay === null ? SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY : maxDay;
-                initialBlockSize =
-                    initialBlockSize === null
-                        ? SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE
-                        : initialBlockSize;
-                // written when missing or different : each write looks the category up again
-                if (storedMaxDay !== maxDay.toString()) {
-                    yield spinal_env_viewer_plugin_documentation_service_1.attributeService.addAttributeByCategoryName(node, 'default', 'timeSeries maxDay', maxDay.toString());
-                }
-                if (storedInitialBlockSize !== initialBlockSize.toString()) {
-                    yield spinal_env_viewer_plugin_documentation_service_1.attributeService.addAttributeByCategoryName(node, 'default', 'timeSeries initialBlockSize', initialBlockSize.toString());
-                }
+                    const raw = (_a = attr.value) === null || _a === void 0 ? void 0 : _a.get();
+                    const value = (0, parseIntegerAttribute_1.parseIntegerAttribute)(raw);
+                    if (value !== undefined && isValid(value))
+                        return value;
+                    warnInvalidAttribute(endpointNodeId, label, raw);
+                    return undefined;
+                });
                 return {
-                    maxDay: maxDay,
-                    initialBlockSize: initialBlockSize,
+                    maxDay: yield readOrCreate(MAX_DAY_ATTRIBUTE, SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY, () => true),
+                    initialBlockSize: yield readOrCreate(INITIAL_BLOCK_SIZE_ATTRIBUTE, SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, (value) => value > 0),
                 };
             }
             catch (e) {
-                return {
-                    maxDay: SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY,
-                    initialBlockSize: SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE,
-                };
+                // attributes unreadable: defaults for a new time series, an existing one
+                // keeps its own config
+                return {};
             }
+        });
+    }
+    /**
+     * The function that sets `timeSeries.maxDay` from the endpoint attribute
+     * "timeSeries maxDay" (a string), which is the source of truth. It looks the
+     * attribute up by label on each call, so it follows a value edited or
+     * replaced, and an attribute deleted then created again. A value that is not
+     * an integer is ignored and the current one kept (`Number('')` is 0, and a
+     * `maxDay` of 0 clears the archive); it is reported once, not on each call.
+     *
+     * Created once per endpoint. `maxDay` itself is not watched: it may differ
+     * from the attribute until the next call, which is fine as the purge only
+     * runs on writes.
+     * @private
+     * @param {EndpointId} endpointNodeId
+     * @param {SpinalTimeSeries} timeSeries
+     * @return {*}  {Promise<(() => void) | undefined>} undefined if the attribute
+     * category cannot be read (the next call tries again). Never rejects.
+     * @memberof SpinalServiceTimeseries
+     */
+    getMaxDayApplier(endpointNodeId, timeSeries) {
+        let applier = this.maxDayAppliers.get(endpointNodeId);
+        if (applier === undefined) {
+            applier = this.createMaxDayApplier(endpointNodeId, timeSeries).catch((error) => {
+                // runs after the set below: the next call tries again
+                this.maxDayAppliers.delete(endpointNodeId);
+                console.warn(`[spinal-model-timeseries] cannot read "${MAX_DAY_ATTRIBUTE}" of endpoint ${endpointNodeId}:`, error);
+                return undefined;
+            });
+            this.maxDayAppliers.set(endpointNodeId, applier);
+        }
+        return applier;
+    }
+    createMaxDayApplier(endpointNodeId, timeSeries) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const node = spinal_env_viewer_graph_service_1.SpinalGraphService.getRealNode(endpointNodeId);
+            if (node === undefined) {
+                throw new Error('endpoint node not found in SpinalGraphService');
+            }
+            // created if missing, so that an attribute added later lands in this list
+            const category = yield spinal_env_viewer_plugin_documentation_service_1.attributeService.addCategoryAttribute(node, CONFIG_CATEGORY);
+            const attributes = category.element;
+            let lastInvalidValue;
+            return () => {
+                var _a;
+                const attr = findAttributeByLabel(attributes, MAX_DAY_ATTRIBUTE);
+                if (attr === undefined)
+                    return;
+                const raw = (_a = attr.value) === null || _a === void 0 ? void 0 : _a.get();
+                const maxDay = (0, parseIntegerAttribute_1.parseIntegerAttribute)(raw);
+                if (maxDay === undefined) {
+                    // called before each write: report a value once
+                    if (raw !== lastInvalidValue) {
+                        warnInvalidAttribute(endpointNodeId, MAX_DAY_ATTRIBUTE, raw);
+                    }
+                    lastInvalidValue = raw;
+                    return;
+                }
+                lastInvalidValue = undefined;
+                setTimeSeriesMaxDay(timeSeries, maxDay);
+            };
         });
     }
     /**

@@ -64,3 +64,10 @@ such an archive rebuild `lstDate` from the day each archive of `lstItem` holds
 (`dateDay`), and log it : `[spinal-model-timeseries] timeseries archive ...: 27
 dates for 25 days, the dates were rebuilt from the days`. The purge waits until
 the lists are aligned again. `archive.realign()` does it on demand.
+
+## Test
+
+On node 24+ test with :
+```
+NODE_OPTIONS=--no-experimental-strip-types npx mocha --require ts-node/register 'test/**/*.ts'
+```
