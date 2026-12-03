@@ -51,7 +51,16 @@ export declare class SpinalTimeSeriesArchiveDay extends Model {
      */
     get(): SpinalDateValueArray;
     /**
-     * alias of 'get' method with index
+     * The last value of the day dated at or before atOrBefore, the empty slots
+     * (date 0) skipped.
+     * @param {number} [atOrBefore=Infinity]
+     * @returns {SpinalDateValue} undefined if there is none
+     * @memberof SpinalTimeSeriesArchiveDay
+     */
+    getLast(atOrBefore?: number): SpinalDateValue;
+    /**
+     * alias of 'get' method with index : the slot as stored, an empty slot
+     * included (date 0, value 0)
      * @param {number} index
      * @returns {SpinalDateValue}
      * @memberof SpinalTimeSeriesArchiveDay

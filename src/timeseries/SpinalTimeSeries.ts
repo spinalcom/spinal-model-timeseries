@@ -154,8 +154,7 @@ export class SpinalTimeSeries extends Model {
       });
     }
     const currentDay = await this.getCurrentDay();
-    const len = currentDay.length.get();
-    return currentDay.get(len - 1);
+    return currentDay.getLast();
   }
 
   public async setConfig(

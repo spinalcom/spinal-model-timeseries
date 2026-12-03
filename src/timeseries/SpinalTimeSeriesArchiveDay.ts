@@ -154,18 +154,26 @@ export class SpinalTimeSeriesArchiveDay extends Model {
    */
   get(index?: number): SpinalDateValue | SpinalDateValueArray {
     if (typeof index === 'number') return this.at(index);
-    if (this.lstDate instanceof TypedArray)
+    const length = this.length.get();
+    // the empty slots (date 0) are left out
+    if (this.lstDate instanceof TypedArray) {
+      // @ts-ignore
+      const date = this.lstDate.get().subarray(0, length);
+      // @ts-ignore
+      const value = this.lstValue.get().subarray(0, length);
+      if (date.indexOf(0) === -1) return { dateDay: this.dateDay.get(), date, value };
       return {
         dateDay: this.dateDay.get(),
-        // @ts-ignore
-        date: this.lstDate.get().subarray(0, this.length.get()),
-        // @ts-ignore
-        value: this.lstValue.get().subarray(0, this.length.get()),
+        date: date.filter((d: number) => d !== 0),
+        value: value.filter((_: number, idx: number) => date[idx] !== 0),
       };
+    }
     const date = [],
       value = [];
-    for (let idx = 0; idx < this.length.get(); idx++) {
-      date.push(this.lstDate[idx].get());
+    for (let idx = 0; idx < length; idx++) {
+      const d = this.lstDate[idx].get();
+      if (d === 0) continue;
+      date.push(d);
       value.push(this.lstValue[idx].get());
     }
     return {
@@ -176,7 +184,23 @@ export class SpinalTimeSeriesArchiveDay extends Model {
   }
 
   /**
-   * alias of 'get' method with index
+   * The last value of the day dated at or before atOrBefore, the empty slots
+   * (date 0) skipped.
+   * @param {number} [atOrBefore=Infinity]
+   * @returns {SpinalDateValue} undefined if there is none
+   * @memberof SpinalTimeSeriesArchiveDay
+   */
+  public getLast(atOrBefore: number = Infinity): SpinalDateValue {
+    for (let idx = this.length.get() - 1; idx >= 0; idx -= 1) {
+      const dateValue = this.at(idx);
+      if (dateValue.date !== 0 && dateValue.date <= atOrBefore) return dateValue;
+    }
+    return undefined;
+  }
+
+  /**
+   * alias of 'get' method with index : the slot as stored, an empty slot
+   * included (date 0, value 0)
    * @param {number} index
    * @returns {SpinalDateValue}
    * @memberof SpinalTimeSeriesArchiveDay

@@ -305,27 +305,15 @@ export class SpinalTimeSeriesArchive extends Model {
       ? new Date(date).getTime()
       : date.getTime();
 
-    const archiveLen = archive.length.get();
-    for (let index = archiveLen - 1; index >= 0; index -= 1) {
-      const dateValue = archive.get(index);
-      if (dateValue.date <= startEpoch) {
-        return dateValue;
-      }
-    }
-
-
+    const last = archive.getLast(startEpoch);
+    if (last !== undefined) return last;
 
     // if no data found in the current archive, return last data from previous archive
     idx -= 2; // move to previous archive
     if (idx < 0) return null; // no previous archive
     const previousArchiveDate = this.lstDate[idx].get();
     const previousArchive = await this.getArchiveAtDate(previousArchiveDate);
-    const previousArchiveLen = previousArchive.length.get();
-    if (previousArchiveLen === 0) return null;
-    return previousArchive.get(previousArchiveLen - 1);
-
-
-
+    return previousArchive.getLast() ?? null;
   }
 
   /**

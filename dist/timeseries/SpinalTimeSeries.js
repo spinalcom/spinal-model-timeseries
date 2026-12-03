@@ -115,8 +115,7 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
                 });
             }
             const currentDay = yield this.getCurrentDay();
-            const len = currentDay.length.get();
-            return currentDay.get(len - 1);
+            return currentDay.getLast();
         });
     }
     setConfig(initialBlockSize, maxDay) {
