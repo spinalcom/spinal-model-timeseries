@@ -158,7 +158,18 @@ describe('SpinalTimeSeries empty slots (date 0, value 0)', () => {
     const arrays = day.get();
     assert.deepStrictEqual(Array.from(arrays.date), [D0 + HOUR, D0 + 2 * HOUR]);
     assert.deepStrictEqual(Array.from(arrays.value), [10, 20]);
-    assert.deepStrictEqual(day.getLast(), { date: D0 + 2 * HOUR, value: 20 });
+  });
+
+  it('reads a day of an older copy of the class, with only length and get(index)', async () => {
+    const archive = await ts.getArchive();
+    const day = await archive.getArchiveAtDate(D0);
+    // what an older class has : no method added since
+    const older = { length: day.length, get: (idx: number) => day.get(idx) };
+    (<any>archive).itemLoadedDictionary.set(D0, Promise.resolve(older));
+    assert.deepStrictEqual(
+      await archive.getLastTimeSeriesAtDate(D0 + 3.5 * HOUR),
+      { date: D0 + 3 * HOUR, value: 30 }
+    );
   });
 
   it('a push after them is read with the others', async () => {

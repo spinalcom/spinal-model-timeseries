@@ -184,21 +184,6 @@ export class SpinalTimeSeriesArchiveDay extends Model {
   }
 
   /**
-   * The last value of the day dated at or before atOrBefore, the empty slots
-   * (date 0) skipped.
-   * @param {number} [atOrBefore=Infinity]
-   * @returns {SpinalDateValue} undefined if there is none
-   * @memberof SpinalTimeSeriesArchiveDay
-   */
-  public getLast(atOrBefore: number = Infinity): SpinalDateValue {
-    for (let idx = this.length.get() - 1; idx >= 0; idx -= 1) {
-      const dateValue = this.at(idx);
-      if (dateValue.date !== 0 && dateValue.date <= atOrBefore) return dateValue;
-    }
-    return undefined;
-  }
-
-  /**
    * alias of 'get' method with index : the slot as stored, an empty slot
    * included (date 0, value 0)
    * @param {number} index

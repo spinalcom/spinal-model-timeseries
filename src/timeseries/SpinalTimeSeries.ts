@@ -31,6 +31,7 @@ import {
 } from 'spinal-core-connectorjs';
 import { genUID } from '../utils/genUID';
 import { loadPtr } from '../utils/loadPtr';
+import { lastDateValue } from '../utils/lastDateValue';
 import { SpinalDateValue } from '../interfaces/SpinalDateValue';
 import { SpinalTimeSeriesArchive } from './SpinalTimeSeriesArchive';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
@@ -154,7 +155,7 @@ export class SpinalTimeSeries extends Model {
       });
     }
     const currentDay = await this.getCurrentDay();
-    return currentDay.getLast();
+    return lastDateValue(currentDay);
   }
 
   public async setConfig(

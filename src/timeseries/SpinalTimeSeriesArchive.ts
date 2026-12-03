@@ -29,6 +29,7 @@ import {
   type Val,
 } from 'spinal-core-connectorjs';
 import { loadPtr } from '../utils/loadPtr';
+import { lastDateValue } from '../utils/lastDateValue';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
 import type { SpinalDateValue } from '../interfaces/SpinalDateValue';
@@ -305,7 +306,7 @@ export class SpinalTimeSeriesArchive extends Model {
       ? new Date(date).getTime()
       : date.getTime();
 
-    const last = archive.getLast(startEpoch);
+    const last = lastDateValue(archive, startEpoch);
     if (last !== undefined) return last;
 
     // if no data found in the current archive, return last data from previous archive
@@ -313,7 +314,7 @@ export class SpinalTimeSeriesArchive extends Model {
     if (idx < 0) return null; // no previous archive
     const previousArchiveDate = this.lstDate[idx].get();
     const previousArchive = await this.getArchiveAtDate(previousArchiveDate);
-    return previousArchive.getLast() ?? null;
+    return lastDateValue(previousArchive) ?? null;
   }
 
   /**

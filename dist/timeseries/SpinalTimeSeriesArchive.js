@@ -54,6 +54,7 @@ exports.SpinalTimeSeriesArchive = void 0;
  */
 const spinal_core_connectorjs_1 = require("spinal-core-connectorjs");
 const loadPtr_1 = require("../utils/loadPtr");
+const lastDateValue_1 = require("../utils/lastDateValue");
 const SpinalTimeSeriesArchiveDay_1 = require("./SpinalTimeSeriesArchiveDay");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
 /**
@@ -308,7 +309,7 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
             const startEpoch = typeof date === 'number' || typeof date === 'string'
                 ? new Date(date).getTime()
                 : date.getTime();
-            const last = archive.getLast(startEpoch);
+            const last = (0, lastDateValue_1.lastDateValue)(archive, startEpoch);
             if (last !== undefined)
                 return last;
             // if no data found in the current archive, return last data from previous archive
@@ -317,7 +318,7 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
                 return null; // no previous archive
             const previousArchiveDate = this.lstDate[idx].get();
             const previousArchive = yield this.getArchiveAtDate(previousArchiveDate);
-            return (_a = previousArchive.getLast()) !== null && _a !== void 0 ? _a : null;
+            return (_a = (0, lastDateValue_1.lastDateValue)(previousArchive)) !== null && _a !== void 0 ? _a : null;
         });
     }
     /**

@@ -36,6 +36,7 @@ exports.SpinalTimeSeries = void 0;
 const spinal_core_connectorjs_1 = require("spinal-core-connectorjs");
 const genUID_1 = require("../utils/genUID");
 const loadPtr_1 = require("../utils/loadPtr");
+const lastDateValue_1 = require("../utils/lastDateValue");
 const SpinalTimeSeriesArchive_1 = require("./SpinalTimeSeriesArchive");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
 /**
@@ -115,7 +116,7 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
                 });
             }
             const currentDay = yield this.getCurrentDay();
-            return currentDay.getLast();
+            return (0, lastDateValue_1.lastDateValue)(currentDay);
         });
     }
     setConfig(initialBlockSize, maxDay) {
