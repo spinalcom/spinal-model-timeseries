@@ -1,6 +1,7 @@
 import { SpinalTimeSeries } from './SpinalTimeSeries';
 import type { TimeSeriesIntervalDate } from '../interfaces/TimeSeriesIntervalDate';
-import type { SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
 type EndpointId = string;
 /**
  * @class SpinalServiceTimeseries
@@ -14,20 +15,25 @@ export declare class SpinalServiceTimeseries {
      */
     constructor();
     /**
+     * Adds the value at the time of the call, in the series of the endpoint, created if needed. On a hub that keeps the
+     * series (timeseries-native), a new series takes the type of the value: a text gives a text series, a boolean a
+     * boolean series. Elsewhere, and in a series that exists, the value takes the type of the series: a boolean is 1 / 0
+     * in a number series, a text its number (NaN if it is not one); see SpinalTimeSeries.push.
      * @param {EndpointId} endpointNodeId
-     * @param {(number|boolean)} value
+     * @param {(number|boolean|string)} value
      * @returns {Promise<boolean>}
      * @memberof SpinalServiceTimeseries
      */
-    pushFromEndpoint(endpointNodeId: EndpointId, value: number | boolean): Promise<boolean>;
+    pushFromEndpoint(endpointNodeId: EndpointId, value: number | boolean | string): Promise<boolean>;
     /**
+     * As pushFromEndpoint, at a given date.
      * @param {EndpointId} endpointNodeId
-     * @param {(number|boolean)} value
+     * @param {(number|boolean|string)} value
      * @param {(number|string|Date)} date
      * @returns {Promise<boolean>}
      * @memberof SpinalServiceTimeseries
      */
-    insertFromEndpoint(endpointNodeId: EndpointId, value: number | boolean, date: number | string | Date): Promise<boolean>;
+    insertFromEndpoint(endpointNodeId: EndpointId, value: number | boolean | string, date: number | string | Date): Promise<boolean>;
     /**
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<boolean>}
@@ -39,10 +45,12 @@ export declare class SpinalServiceTimeseries {
      * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
      * time series first.
      * @param {EndpointId} endpointNodeId
+     * @param {SpinalTimeSeriesValueType} [valueType='number'] the type of a series created, on a hub that keeps the
+     * series (timeseries-native): elsewhere a new series holds numbers. A series that exists keeps its type.
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
      */
-    getOrCreateTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries>;
+    getOrCreateTimeSeries(endpointNodeId: EndpointId, valueType?: SpinalTimeSeriesValueType): Promise<SpinalTimeSeries<any>>;
     private loadOrCreateTimeSeries;
     /** keeps a timeseries loading, forgets it if it fails : the next call tries again */
     private keep;
@@ -82,26 +90,26 @@ export declare class SpinalServiceTimeseries {
      * @return {Promise<SpinalDateValue>}
      * @memberof SpinalServiceTimeseries
      */
-    getCurrent(timeseries: SpinalTimeSeries): Promise<SpinalDateValue>;
+    getCurrent<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>): Promise<SpinalDateValue<V>>;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalServiceTimeseries
      */
-    getDataFromLast24Hours(timeseries: SpinalTimeSeries): Promise<AsyncIterableIterator<SpinalDateValue>>;
+    getDataFromLast24Hours<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>): Promise<AsyncIterableIterator<SpinalDateValue<V>>>;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @param {number} [numberOfHours=1]
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalServiceTimeseries
      */
-    getDataFromLastHours(timeseries: SpinalTimeSeries, numberOfHours?: number): Promise<AsyncIterableIterator<SpinalDateValue>>;
+    getDataFromLastHours<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>, numberOfHours?: number): Promise<AsyncIterableIterator<SpinalDateValue<V>>>;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalServiceTimeseries
      */
-    getDataFromYesterday(timeseries: SpinalTimeSeries): Promise<AsyncIterableIterator<SpinalDateValue>>;
+    getDataFromYesterday<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>): Promise<AsyncIterableIterator<SpinalDateValue<V>>>;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @param {(string|number|Date)} [start=0]
@@ -110,7 +118,7 @@ export declare class SpinalServiceTimeseries {
      * @returns {Promise<SpinalDateValue[]>}
      * @memberof SpinalServiceTimeseries
      */
-    getFromIntervalTime(timeseries: SpinalTimeSeries, start?: string | number | Date, end?: string | number | Date, includeLastBeforeStart?: boolean): Promise<SpinalDateValue[]>;
+    getFromIntervalTime<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>, start?: string | number | Date, end?: string | number | Date, includeLastBeforeStart?: boolean): Promise<SpinalDateValue<V>[]>;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @param {(string|number|Date)} [start=0]
@@ -119,13 +127,30 @@ export declare class SpinalServiceTimeseries {
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalServiceTimeseries
      */
-    getFromIntervalTimeGen(timeseries: SpinalTimeSeries, start?: string | number | Date, end?: string | number | Date, includeLastBeforeStart?: boolean): Promise<AsyncIterableIterator<SpinalDateValue>>;
+    getFromIntervalTimeGen<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>, start?: string | number | Date, end?: string | number | Date, includeLastBeforeStart?: boolean): Promise<AsyncIterableIterator<SpinalDateValue<V>>>;
     /**
      * @param {EndpointId} endpointNodeId
      * @return {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
      */
-    getTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries>;
+    getTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries<any>>;
+    /**
+     * What the series of the endpoint holds: numbers, booleans or texts (undefined when the endpoint has no series)
+     * @param {EndpointId} endpointNodeId
+     * @return {Promise<SpinalTimeSeriesValueType>}
+     * @memberof SpinalServiceTimeseries
+     */
+    getValueType(endpointNodeId: EndpointId): Promise<SpinalTimeSeriesValueType | undefined>;
+    /**
+     * How long each value held over the interval, in ms, sorted by value: the time in each state of a boolean or text
+     * series, or of a number series. The value before start counts from start; the last one holds up to end, or now if
+     * earlier. Computed by the hub for a series it keeps.
+     * @param {EndpointId} endpointNodeId
+     * @param {TimeSeriesIntervalDate} timeSeriesIntervalDate
+     * @return {Promise<SpinalDateDuration<any>[]>}
+     * @memberof SpinalServiceTimeseries
+     */
+    getDurations<V extends SpinalTimeSeriesValue = any>(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate): Promise<SpinalDateDuration<V>[]>;
     /**
      * @param {number} [numberOfHours=1]
      * @return {TimeSeriesIntervalDate}
@@ -145,7 +170,7 @@ export declare class SpinalServiceTimeseries {
      * @return {Promise<SpinalDateValue[]>}
      * @memberof SpinalServiceTimeseries
      */
-    getData(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate, includeLastBeforeStart?: boolean): Promise<SpinalDateValue[]>;
+    getData<V extends SpinalTimeSeriesValue = number>(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate, includeLastBeforeStart?: boolean): Promise<SpinalDateValue<V>[]>;
     /** a figure computed by the hub, for a series it keeps; undefined for a series of days (computed here) */
     private figureOfHub;
     /**

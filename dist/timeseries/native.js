@@ -51,7 +51,7 @@ var __asyncGenerator = (this && this.__asyncGenerator) || function (thisArg, _ar
     function settle(f, v) { if (f(v), q.shift(), q.length) resume(q[0][0], q[0][1]); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NativeArchiveView = exports.nativeDays = exports.nativeDay = exports.nativeCurrent = exports.nativeLastAt = exports.nativeInterval = exports.nativeIntervalGen = exports.nativeAdd = exports.syncMaxDay = exports.dayOf = exports.timeOf = exports.newStore = exports.hubCreatesNative = exports.storeOf = exports.DAY = void 0;
+exports.NativeArchiveView = exports.durationsOf = exports.nativeDurations = exports.nativeDays = exports.nativeDay = exports.nativeCurrent = exports.nativeLastAt = exports.nativeInterval = exports.nativeIntervalGen = exports.nativeAdd = exports.syncMaxDay = exports.dayOf = exports.timeOf = exports.valueAs = exports.valueTypeFor = exports.valueTypeOf = exports.newStore = exports.hubHasTypes = exports.hubCreatesNative = exports.storeOf = exports.DAY = void 0;
 const connector = require("spinal-core-connectorjs");
 const spinal_core_connectorjs_1 = require("spinal-core-connectorjs");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
@@ -95,13 +95,72 @@ function hubCreatesNative() {
     return !!fs && typeof fs._hub_has === 'function' && fs._hub_has('timeseries-native');
 }
 exports.hubCreatesNative = hubCreatesNative;
-function newStore(maxDay) {
+/** whether the hub keeps booleans and texts in its series, and the time each value held (feature timeseries-types) */
+function hubHasTypes() {
+    var _a, _b;
+    if (!connectorTimeSeries())
+        return false;
+    const fs = (_b = (_a = spinal_core_connectorjs_1.FileSystem).get_inst) === null || _b === void 0 ? void 0 : _b.call(_a);
+    return !!fs && typeof fs._hub_has === 'function' && fs._hub_has('timeseries-types');
+}
+exports.hubHasTypes = hubHasTypes;
+function newStore(maxDay, valueType = 'number') {
     const TimeSeries = connectorTimeSeries();
     if (!TimeSeries)
         throw new Error('spinal-core-connectorjs 2.7 or later is needed for a series kept by the hub');
-    return new TimeSeries(maxDay);
+    if (valueType === 'number')
+        return new TimeSeries(maxDay);
+    const store = new TimeSeries(maxDay, valueType);
+    if (store.kind !== valueType) {
+        throw new Error(`spinal-core-connectorjs with the time series of booleans and texts is needed for a ${valueType} series`);
+    }
+    return store;
 }
 exports.newStore = newStore;
+/** the type of the values of a series: numbers for a series of days (1.x) */
+function valueTypeOf(timeSeries) {
+    var _a, _b;
+    return (_b = (_a = storeOf(timeSeries)) === null || _a === void 0 ? void 0 : _a.kind) !== null && _b !== void 0 ? _b : 'number';
+}
+exports.valueTypeOf = valueTypeOf;
+/** the type of series a value asks for */
+function valueTypeFor(value) {
+    if (typeof value === 'string')
+        return 'text';
+    if (typeof value === 'boolean')
+        return 'boolean';
+    return 'number';
+}
+exports.valueTypeFor = valueTypeFor;
+/**
+ * A value given to a series of another type: a number series takes a boolean as 1 / 0 and a text as its number (NaN
+ * if it is not one), a boolean series takes a number as true but 0 and the texts "true" / "false" (or a number), a
+ * text series takes anything as its text.
+ */
+function valueAs(value, valueType) {
+    if (valueType === 'text')
+        return typeof value === 'string' ? value : String(value);
+    if (valueType === 'boolean') {
+        if (typeof value === 'boolean')
+            return value;
+        if (typeof value === 'string') {
+            const text = value.trim().toLowerCase();
+            if (text === 'true')
+                return true;
+            if (text === 'false')
+                return false;
+            value = text === '' ? NaN : Number(text);
+        }
+        const n = Number(value);
+        return isNaN(n) ? NaN : n !== 0;
+    }
+    if (typeof value === 'boolean')
+        return value ? 1 : 0;
+    if (typeof value === 'string' && value.trim() === '')
+        return NaN; // Number('') is 0
+    return Number(value);
+}
+exports.valueAs = valueAs;
 function timeOf(date, what) {
     const time = typeof date === 'number' ? date : new Date(date).getTime();
     if (isNaN(time))
@@ -128,10 +187,11 @@ exports.syncMaxDay = syncMaxDay;
  * series, so a program pushing to many series one after the other does not wait for each.
  */
 function nativeAdd(timeSeries, store, value, date) {
+    var _a;
     return __awaiter(this, void 0, void 0, function* () {
         if (syncMaxDay(timeSeries, store) === 0)
             return; // 1.x keeps nothing either
-        void store.insert(value, date);
+        void store.insert(valueAs(value, (_a = store.kind) !== null && _a !== void 0 ? _a : 'number'), date);
     });
 }
 exports.nativeAdd = nativeAdd;
@@ -218,6 +278,9 @@ exports.nativeCurrent = nativeCurrent;
  */
 function nativeDay(store, date) {
     return __awaiter(this, void 0, void 0, function* () {
+        if (store.kind === 'text') {
+            throw new Error('a text series has no archive of days: read its values with getFromIntervalTime');
+        }
         const day = dayOf(timeOf(date, 'date'));
         const values = yield nativeInterval(store, day, day + exports.DAY - 1, false);
         if (values.length === 0)
@@ -225,7 +288,7 @@ function nativeDay(store, date) {
         const archive = new SpinalTimeSeriesArchiveDay_1.SpinalTimeSeriesArchiveDay(values.length);
         archive.dateDay.set(day);
         for (const v of values)
-            archive.push(v.value, v.date);
+            archive.push(Number(v.value), v.date); // a boolean: 1 / 0
         return archive;
     });
 }
@@ -237,6 +300,47 @@ function nativeDays(store, start = 0, end = MAX_DATE) {
     });
 }
 exports.nativeDays = nativeDays;
+/** how long each value held from start to end, computed by the hub */
+function nativeDurations(store, start, end) {
+    return __awaiter(this, void 0, void 0, function* () {
+        if (typeof store.durations !== 'function') {
+            throw new Error('spinal-core-connectorjs with the time series of booleans and texts is needed for the time per value');
+        }
+        return store.durations(timeOf(start, 'start'), timeOf(end, 'end'));
+    });
+}
+exports.nativeDurations = nativeDurations;
+/**
+ * How long each value held from start to end, as the hub computes it, from the values of the range with the last one
+ * before start (getFromIntervalTime(start, end, true)): the value before start counts from start, the last one holds
+ * up to end, or now if earlier (a value dated after now: up to it); a value that held no time is left out. Sorted by
+ * value (NaN last), false before true, texts in their order.
+ */
+function durationsOf(values, start, end, now = Date.now()) {
+    var _a;
+    if (values.length === 0 || end < start)
+        return [];
+    let stop = Math.min(end, now);
+    const last = values[values.length - 1].date;
+    if (last >= start && last > stop)
+        stop = Math.min(end, last);
+    const held = new Map(); // NaN is one key, 0 and -0 too
+    for (let i = 0; i < values.length; i += 1) {
+        const from = Math.max(values[i].date, start);
+        const to = i + 1 < values.length ? values[i + 1].date : stop;
+        if (to - from > 0)
+            held.set(values[i].value, ((_a = held.get(values[i].value)) !== null && _a !== void 0 ? _a : 0) + to - from);
+    }
+    const order = (a, b) => {
+        if (typeof a === 'number' && isNaN(a))
+            return typeof b === 'number' && isNaN(b) ? 0 : 1;
+        if (typeof b === 'number' && isNaN(b))
+            return -1;
+        return a < b ? -1 : a > b ? 1 : 0;
+    };
+    return [...held.keys()].sort(order).map((value) => ({ value, duration: held.get(value) }));
+}
+exports.durationsOf = durationsOf;
 /**
  * What getArchive gives for a series kept by the hub: the reading methods of SpinalTimeSeriesArchive, through the
  * hub. getDates is the days at the time of getArchive (it was a list of the models). Writing goes through the series

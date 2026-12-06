@@ -34,8 +34,10 @@ import * as os from 'os';
 import * as path from 'path';
 import * as tk from 'timekeeper';
 import { FileSystem, Model, spinalCore } from 'spinal-core-connectorjs';
+import { SpinalGraphService } from 'spinal-env-viewer-graph-service';
 import { SpinalTimeSeries } from '../../src/timeseries/SpinalTimeSeries';
 import { SpinalServiceTimeseries } from '../../src/timeseries/SpinalServiceTimeseries';
+import { durationsOf, valueAs } from '../../src/timeseries/native';
 import type { SpinalDateValue } from '../../src/interfaces/SpinalDateValue';
 
 const hubBinary = process.env.SPINALHUB_BIN;
@@ -54,7 +56,17 @@ const canConnect = (port: number) =>
     socket.once('connect', () => (socket.destroy(), resolve(true)));
     socket.once('error', () => resolve(false));
   });
-const plain = (values: SpinalDateValue[]) => values.map((v) => [v.date, v.value]);
+const plain = (values: SpinalDateValue<any>[]) => values.map((v) => [v.date, v.value]);
+const store = (conn: any, model: Model, path: string) =>
+  new Promise<void>((resolve, reject) => spinalCore.store(conn, model, path, () => resolve(), reject));
+async function until(test: () => boolean | Promise<boolean>, ms = 10000): Promise<boolean> {
+  const startedAt = Date.now();
+  while (!(await test())) {
+    if (Date.now() - startedAt > ms) return false;
+    await sleep(50);
+  }
+  return true;
+}
 const near = (a: number, b: number) => a === b || (isNaN(a) && isNaN(b)) || Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
 
 (hubBinary && fs.existsSync(hubBinary) ? describe : describe.skip)('series kept by the hub (real hub)', function () {
@@ -159,6 +171,11 @@ const near = (a: number, b: number) => a === b || (isNaN(a) && isNaN(b)) || Math
       assert.ok(near(got, want), `${figure}: hub ${got}, 1.x ${want}`);
     }
 
+    // the time per value: computed by the hub for one, here for the other
+    for (const [s, e] of [[today - DAY + 100, today + 1500], [today - 3 * DAY, today + 1500], [today + 1000, today + 1000]]) { // ending before now: "now" differs by a ms
+      assert.deepStrictEqual(await native.getDurations(s, e), await days.getDurations(s, e), `durations ${s - today} ${e - today}`);
+    }
+
     // maxDay 0 keeps nothing, as 1.x
     await native.setConfig(50, 0);
     const startedAt = Date.now();
@@ -166,5 +183,132 @@ const near = (a: number, b: number) => a === b || (isNaN(a) && isNaN(b)) || Math
     assert.strictEqual((<any>native.store).maxDay, 0);
     assert.deepStrictEqual(await native.getFromIntervalTime(0, Date.now() + DAY), []);
     assert.deepStrictEqual(await native.getCurrent(), { date: NaN, value: NaN });
+  });
+  it('keeps texts: values, current value, time per value; numbers given become their text', async () => {
+    const texts = new SpinalTimeSeries<string>(50, -1, undefined, 'text');
+    assert.ok(texts.isNative());
+    assert.strictEqual(texts.getValueType(), 'text');
+    await store(conn, new Model({ texts }), '/__users__/admin/texts');
+    const t0 = Date.now() - 60000;
+    const words = ['auto', 'manual, step 2', 'auto', 'défaut : 100 % & "x"'];
+    for (const [i, word] of words.entries()) await texts.push(word, t0 + i * 10000);
+    await texts.push(<any>42, t0 + 40000);
+    const values = await texts.getFromIntervalTime(t0, Date.now());
+    assert.deepStrictEqual(values.map((v) => v.value), [...words, '42']);
+    assert.deepStrictEqual(await texts.getCurrent(), { date: t0 + 40000, value: '42' });
+    assert.deepStrictEqual(await texts.getDurations(t0, t0 + 50000), [
+      { value: '42', duration: 10000 },
+      { value: 'auto', duration: 20000 },
+      { value: 'défaut : 100 % & "x"', duration: 10000 },
+      { value: 'manual, step 2', duration: 10000 },
+    ]);
+    // the same as computed here from the values
+    assert.deepStrictEqual(
+      await texts.getDurations(t0 + 5000, t0 + 50000),
+      durationsOf(await texts.getFromIntervalTime(t0 + 5000, t0 + 50000, true), t0 + 5000, t0 + 50000)
+    );
+    await assert.rejects(texts.getDataOfDay(t0), /text series/);
+
+    // the number figures refuse a text series
+    const service = new SpinalServiceTimeseries();
+    (<any>service).getTimeSeries = async () => texts;
+    await assert.rejects(service.getMean('endpoint', { start: t0, end: Date.now() }), /text series has no mean/);
+    assert.deepStrictEqual(await service.getDurations('endpoint', { start: t0, end: t0 + 50000 }), await texts.getDurations(t0, t0 + 50000));
+    assert.strictEqual(await service.getValueType('endpoint'), 'text');
+  });
+
+  it('keeps booleans: true / false back, numbers and "true" / "false" converted, figures on 1 / 0', async () => {
+    const flags = new SpinalTimeSeries<boolean>(50, -1, undefined, 'boolean');
+    assert.strictEqual(flags.getValueType(), 'boolean');
+    await store(conn, new Model({ flags }), '/__users__/admin/flags');
+    const t0 = Date.now() - 60000;
+    await flags.push(true, t0);
+    await flags.push(<any>0, t0 + 10000);
+    await flags.push(<any>'true', t0 + 30000);
+    await flags.push(<any>'false', t0 + 40000);
+    await flags.push(<any>2, t0 + 45000);
+    const values = await flags.getFromIntervalTime(t0, Date.now());
+    assert.deepStrictEqual(values.map((v) => v.value), [true, false, true, false, true]);
+    assert.deepStrictEqual(await flags.getDurations(t0, t0 + 50000), [
+      { value: false, duration: 25000 },
+      { value: true, duration: 25000 },
+    ]);
+    const day = (await flags.getDataOfDay(t0)).get();
+    assert.deepStrictEqual(Array.from(day.value).slice(-5), [1, 0, 1, 0, 1]);
+    const service = new SpinalServiceTimeseries();
+    (<any>service).getTimeSeries = async () => flags;
+    assert.strictEqual(await service.getSum('endpoint', { start: t0, end: t0 + 50000 }), 3);
+    assert.strictEqual(await service.getMax('endpoint', { start: t0, end: t0 + 50000 }), 1);
+  });
+
+  it('pushFromEndpoint: a new series takes the type of the value, a series keeps its type', async () => {
+    const service = new SpinalServiceTimeseries();
+    const endpoint = async (name: string) => {
+      const id: string = SpinalGraphService.createNode({ name, type: 'BmsEndpoint' }, new Model());
+      await store(conn, SpinalGraphService.getRealNode(id), `/__users__/admin/${name}`);
+      return id;
+    };
+    const mode = await endpoint('mode');
+    const alarm = await endpoint('alarm');
+    const temperature = await endpoint('temperature');
+    assert.ok(await service.pushFromEndpoint(mode, 'heat'));
+    assert.ok(await service.pushFromEndpoint(alarm, false));
+    assert.ok(await service.pushFromEndpoint(temperature, 21.5));
+    await sleep(5); // a date given twice keeps the last value
+    assert.ok(await service.pushFromEndpoint(mode, 3)); // a text series: '3'
+    assert.ok(await service.pushFromEndpoint(alarm, 1)); // a boolean series: true
+    assert.ok(await service.pushFromEndpoint(temperature, '22.5')); // a number series: 22.5
+    await sleep(5);
+    assert.ok(await service.pushFromEndpoint(temperature, true)); // 1
+
+    assert.strictEqual(await service.getValueType(mode), 'text');
+    assert.strictEqual(await service.getValueType(alarm), 'boolean');
+    assert.strictEqual(await service.getValueType(temperature), 'number');
+    const interval = { start: Date.now() - 60000, end: Date.now() + 1000 };
+    assert.deepStrictEqual((await service.getData<string>(mode, interval)).map((v) => v.value), ['heat', '3']);
+    assert.deepStrictEqual((await service.getData<boolean>(alarm, interval)).map((v) => v.value), [false, true]);
+    assert.deepStrictEqual((await service.getData(temperature, interval)).map((v) => v.value), [21.5, 22.5, 1]);
+
+    // the series is in the hub: another program loading the endpoint reads it
+    const series = await service.getTimeSeries(mode);
+    assert.ok(series.isNative());
+    assert.ok(await until(() => (<any>series.store).count === 2), `count ${(<any>series.store).count}`);
+  });
+});
+
+describe('time series values of another type, time per value (no hub)', () => {
+  it('converts a value to the type of the series', () => {
+    assert.strictEqual(valueAs(true, 'number'), 1);
+    assert.strictEqual(valueAs('12.5', 'number'), 12.5);
+    assert.ok(Number.isNaN(<number>valueAs('', 'number')));
+    assert.ok(Number.isNaN(<number>valueAs('heat', 'number')));
+    assert.strictEqual(valueAs(0, 'boolean'), false);
+    assert.strictEqual(valueAs(-3, 'boolean'), true);
+    assert.strictEqual(valueAs(' False ', 'boolean'), false);
+    assert.strictEqual(valueAs('1', 'boolean'), true);
+    assert.ok(Number.isNaN(<number>valueAs('maybe', 'boolean')));
+    assert.ok(Number.isNaN(<number>valueAs(NaN, 'boolean')));
+    assert.strictEqual(valueAs(3, 'text'), '3');
+    assert.strictEqual(valueAs(false, 'text'), 'false');
+  });
+
+  it('gives how long each value held, as the hub does', () => {
+    const v = (date: number, value: any) => ({ date, value });
+    const now = 1000000;
+    // the value before start counts from start, the last one holds up to end
+    assert.deepStrictEqual(durationsOf([v(0, 'b'), v(100, 'a'), v(150, 'b')], 50, 200, now), [
+      { value: 'a', duration: 50 },
+      { value: 'b', duration: 100 },
+    ]);
+    // up to now if end is later; NaN last; 0 and -0 together
+    assert.deepStrictEqual(durationsOf([v(10, NaN), v(20, 0), v(30, -0), v(40, 5)], 10, 2 * now, now), [
+      { value: 0, duration: 20 },
+      { value: 5, duration: now - 40 },
+      { value: NaN, duration: 10 },
+    ]);
+    // a value dated after now holds up to it; a value at the end held no time
+    assert.deepStrictEqual(durationsOf([v(now - 10, true), v(now + 10, false)], 0, now + 10, now), [{ value: true, duration: 20 }]);
+    assert.deepStrictEqual(durationsOf([], 0, 10, now), []);
+    assert.deepStrictEqual(durationsOf([v(5, 1)], 10, 5, now), []);
   });
 });

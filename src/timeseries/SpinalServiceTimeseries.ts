@@ -33,8 +33,23 @@ import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
 import { parseIntegerAttribute } from '../utils/parseIntegerAttribute';
 import type { TimeSeriesEndpointCfg } from '../interfaces/TimeSeriesEndpointCfg';
 import type { TimeSeriesIntervalDate } from '../interfaces/TimeSeriesIntervalDate';
-import type { SpinalDateValue } from '../interfaces/SpinalDateValue';
-import { nativeAdd, nativeCurrent, nativeInterval, nativeIntervalGen, storeOf, syncMaxDay } from './native';
+import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
+import {
+  durationsOf,
+  hubCreatesNative,
+  nativeAdd,
+  nativeCurrent,
+  nativeDurations,
+  nativeInterval,
+  nativeIntervalGen,
+  storeOf,
+  syncMaxDay,
+  timeOf,
+  valueAs,
+  valueTypeFor,
+  valueTypeOf,
+} from './native';
 
 type EndpointId = string;
 
@@ -65,7 +80,7 @@ function findAttributeByLabel(
  * loaded from the hub are instances of that older class.
  */
 
-function setTimeSeriesMaxDay(timeSeries: SpinalTimeSeries, maxDay: number): void {
+function setTimeSeriesMaxDay(timeSeries: SpinalTimeSeries<any>, maxDay: number): void {
   if (typeof timeSeries.maxDay === 'undefined') {
     timeSeries.add_attr('maxDay', maxDay);
   } else timeSeries.maxDay.set(maxDay); // no-op if equal
@@ -79,16 +94,19 @@ function setTimeSeriesMaxDay(timeSeries: SpinalTimeSeries, maxDay: number): void
  * `store`, 2.0) or as days of models (1.x), whichever copy of the class it is an instance of.
  */
 
+/** a value of another type than the series' is converted: see valueAs */
 async function addValue(
-  timeSeries: SpinalTimeSeries,
-  value: number,
+  timeSeries: SpinalTimeSeries<any>,
+  value: SpinalTimeSeriesValue,
   date: number | string | Date,
   push: boolean
 ): Promise<void> {
   const store = storeOf(timeSeries);
   if (!store) {
-    if (push) await timeSeries.push(value, date);
-    else await timeSeries.insert(value, date);
+    // a series of days holds numbers (an older copy of the class only takes them)
+    const n = <number>valueAs(value, 'number');
+    if (push) await timeSeries.push(n, date);
+    else await timeSeries.insert(n, date);
     return;
   }
   const time = new Date(date).getTime();
@@ -96,23 +114,23 @@ async function addValue(
   await nativeAdd(timeSeries, store, value, time);
 }
 
-function readInterval(
-  timeSeries: SpinalTimeSeries,
+function readInterval<V extends SpinalTimeSeriesValue>(
+  timeSeries: SpinalTimeSeries<V>,
   start: string | number | Date,
   end: string | number | Date,
   includeLastBeforeStart: boolean
-): Promise<SpinalDateValue[]> {
+): Promise<SpinalDateValue<V>[]> {
   const store = storeOf(timeSeries);
   if (store) return nativeInterval(store, start, end, includeLastBeforeStart);
   return timeSeries.getFromIntervalTime(start, end, includeLastBeforeStart);
 }
 
-async function readIntervalGen(
-  timeSeries: SpinalTimeSeries,
+async function readIntervalGen<V extends SpinalTimeSeriesValue>(
+  timeSeries: SpinalTimeSeries<V>,
   start: string | number | Date,
   end: string | number | Date,
   includeLastBeforeStart: boolean
-): Promise<AsyncIterableIterator<SpinalDateValue>> {
+): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
   const store = storeOf(timeSeries);
   if (store) return nativeIntervalGen(store, start, end, includeLastBeforeStart);
   return timeSeries.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
@@ -120,19 +138,22 @@ async function readIntervalGen(
 
 /** the figures computed by the hub for a series it keeps (the formulas below), undefined for a series of days */
 async function hubFigure(
-  timeSeries: SpinalTimeSeries,
+  timeSeries: SpinalTimeSeries<any>,
   interval: TimeSeriesIntervalDate,
   figure: 'mean' | 'meanPositive' | 'integral' | 'max' | 'min' | 'sum'
 ): Promise<number | undefined> {
   const store = storeOf(timeSeries);
   if (!store) return undefined;
+  if (store.kind === 'text') {
+    throw new Error(`a text series has no ${figure}: see getDurations for the time of each value, getData for the values`);
+  }
   const got = await store.figures(interval.start, interval.end, [figure]);
   return got[figure];
 }
 
 /** Applies the defined values only, an undefined one is left unchanged. */
 async function applyTimeSeriesConfig(
-  timeSeries: SpinalTimeSeries,
+  timeSeries: SpinalTimeSeries<any>,
   cfg: Partial<TimeSeriesEndpointCfg>
 ): Promise<void> {
   if (cfg.initialBlockSize !== undefined && !storeOf(timeSeries)) {
@@ -156,7 +177,7 @@ function warnInvalidAttribute(
  * @class SpinalServiceTimeseries
  */
 export class SpinalServiceTimeseries {
-  private timeSeriesDictionnary: Map<EndpointId, Promise<SpinalTimeSeries>>;
+  private timeSeriesDictionnary: Map<EndpointId, Promise<SpinalTimeSeries<any>>>;
   private maxDayAppliers: Map<EndpointId, Promise<(() => void) | undefined>>;
   /**
    *Creates an instance of SpinalServiceTimeseries.
@@ -168,24 +189,24 @@ export class SpinalServiceTimeseries {
   }
 
   /**
+   * Adds the value at the time of the call, in the series of the endpoint, created if needed. On a hub that keeps the
+   * series (timeseries-native), a new series takes the type of the value: a text gives a text series, a boolean a
+   * boolean series. Elsewhere, and in a series that exists, the value takes the type of the series: a boolean is 1 / 0
+   * in a number series, a text its number (NaN if it is not one); see SpinalTimeSeries.push.
    * @param {EndpointId} endpointNodeId
-   * @param {(number|boolean)} value
+   * @param {(number|boolean|string)} value
    * @returns {Promise<boolean>}
    * @memberof SpinalServiceTimeseries
    */
   public async pushFromEndpoint(
     endpointNodeId: EndpointId,
-    value: number | boolean
+    value: number | boolean | string
   ): Promise<boolean> {
     // the time of the measure : finding the timeseries can wait for the hub
     const date = Date.now();
     try {
-      const timeseries = await this.getOrCreateTimeSeries(endpointNodeId);
-      let valueToPush = value;
-      if (typeof value === 'boolean') {
-        valueToPush = value ? 1 : 0;
-      }
-      await addValue(timeseries, <number>valueToPush, date, true);
+      const timeseries = await this.getOrCreateTimeSeries(endpointNodeId, valueTypeFor(value));
+      await addValue(timeseries, value, date, true);
     } catch (error) {
       return false;
     }
@@ -193,24 +214,21 @@ export class SpinalServiceTimeseries {
   }
 
   /**
+   * As pushFromEndpoint, at a given date.
    * @param {EndpointId} endpointNodeId
-   * @param {(number|boolean)} value
+   * @param {(number|boolean|string)} value
    * @param {(number|string|Date)} date
    * @returns {Promise<boolean>}
    * @memberof SpinalServiceTimeseries
    */
   public async insertFromEndpoint(
     endpointNodeId: EndpointId,
-    value: number | boolean,
+    value: number | boolean | string,
     date: number | string | Date
   ): Promise<boolean> {
     try {
-      const timeseries = await this.getOrCreateTimeSeries(endpointNodeId);
-      let valueToPush = value;
-      if (typeof value === 'boolean') {
-        valueToPush = value ? 1 : 0;
-      }
-      await addValue(timeseries, <number>valueToPush, date, false);
+      const timeseries = await this.getOrCreateTimeSeries(endpointNodeId, valueTypeFor(value));
+      await addValue(timeseries, value, date, false);
     } catch (error) {
       return false;
     }
@@ -240,19 +258,22 @@ export class SpinalServiceTimeseries {
    * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
    * time series first.
    * @param {EndpointId} endpointNodeId
+   * @param {SpinalTimeSeriesValueType} [valueType='number'] the type of a series created, on a hub that keeps the
+   * series (timeseries-native): elsewhere a new series holds numbers. A series that exists keeps its type.
    * @returns {Promise<SpinalTimeSeries>}
    * @memberof SpinalServiceTimeseries
    */
   public async getOrCreateTimeSeries(
-    endpointNodeId: EndpointId
-  ): Promise<SpinalTimeSeries> {
+    endpointNodeId: EndpointId,
+    valueType: SpinalTimeSeriesValueType = 'number'
+  ): Promise<SpinalTimeSeries<any>> {
     let timeSeriesProm = this.timeSeriesDictionnary.get(endpointNodeId);
     if (timeSeriesProm === undefined) {
       // kept before anything is awaited : the calls made meanwhile for the same
       // endpoint wait for this one, instead of creating a timeseries each
       timeSeriesProm = this.keep(
         endpointNodeId,
-        this.loadOrCreateTimeSeries(endpointNodeId)
+        this.loadOrCreateTimeSeries(endpointNodeId, valueType)
       );
     }
     const timeSeries = await timeSeriesProm;
@@ -265,17 +286,22 @@ export class SpinalServiceTimeseries {
   }
 
   private async loadOrCreateTimeSeries(
-    endpointNodeId: EndpointId
-  ): Promise<SpinalTimeSeries> {
+    endpointNodeId: EndpointId,
+    valueType: SpinalTimeSeriesValueType
+  ): Promise<SpinalTimeSeries<any>> {
     const cfg = await this.getConfigFormEndpoint(endpointNodeId);
     const children = await SpinalGraphService.getChildren(endpointNodeId, [
       SpinalTimeSeries.relationName,
     ]);
     if (children.length === 0) {
       // create element
-      const timeSeries = new SpinalTimeSeries(
+      // booleans and texts only where the new series are kept by the hub: elsewhere the programs not updated yet
+      // read the new series, as days of numbers
+      const timeSeries = new SpinalTimeSeries<any>(
         cfg.initialBlockSize ?? SpinalTimeSeriesConfig.INIT_BLOCK_SIZE,
-        cfg.maxDay ?? SpinalTimeSeriesConfig.MAX_DAY
+        cfg.maxDay ?? SpinalTimeSeriesConfig.MAX_DAY,
+        undefined,
+        valueType !== 'number' && hubCreatesNative() ? valueType : 'number'
       );
       // create node
       const node = SpinalGraphService.createNode(
@@ -291,7 +317,7 @@ export class SpinalServiceTimeseries {
       );
       return timeSeries;
     }
-    const timeSeries = await (<Promise<SpinalTimeSeries>>children[0].element.load());
+    const timeSeries = await (<Promise<SpinalTimeSeries<any>>>children[0].element.load());
     // not timeSeries.setConfig: it needs both values (cfg may lack one)
     await applyTimeSeriesConfig(timeSeries, cfg);
     return timeSeries;
@@ -300,8 +326,8 @@ export class SpinalServiceTimeseries {
   /** keeps a timeseries loading, forgets it if it fails : the next call tries again */
   private keep(
     endpointNodeId: EndpointId,
-    promise: Promise<SpinalTimeSeries>
-  ): Promise<SpinalTimeSeries> {
+    promise: Promise<SpinalTimeSeries<any>>
+  ): Promise<SpinalTimeSeries<any>> {
     this.timeSeriesDictionnary.set(endpointNodeId, promise);
     promise.catch(() => {
       if (this.timeSeriesDictionnary.get(endpointNodeId) === promise) {
@@ -394,7 +420,7 @@ export class SpinalServiceTimeseries {
    */
   private getMaxDayApplier(
     endpointNodeId: EndpointId,
-    timeSeries: SpinalTimeSeries
+    timeSeries: SpinalTimeSeries<any>
   ): Promise<(() => void) | undefined> {
     let applier = this.maxDayAppliers.get(endpointNodeId);
     if (applier === undefined) {
@@ -416,7 +442,7 @@ export class SpinalServiceTimeseries {
 
   private async createMaxDayApplier(
     endpointNodeId: EndpointId,
-    timeSeries: SpinalTimeSeries
+    timeSeries: SpinalTimeSeries<any>
   ): Promise<() => void> {
     const node = SpinalGraphService.getRealNode(endpointNodeId);
     if (node === undefined) {
@@ -453,7 +479,7 @@ export class SpinalServiceTimeseries {
    * @return {Promise<SpinalDateValue>}
    * @memberof SpinalServiceTimeseries
    */
-  public getCurrent(timeseries: SpinalTimeSeries): Promise<SpinalDateValue> {
+  public getCurrent<V extends SpinalTimeSeriesValue = number>(timeseries: SpinalTimeSeries<V>): Promise<SpinalDateValue<V>> {
     const store = storeOf(timeseries);
     if (store) return nativeCurrent(timeseries, store);
     return timeseries.getCurrent();
@@ -464,9 +490,9 @@ export class SpinalServiceTimeseries {
    * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
    * @memberof SpinalServiceTimeseries
    */
-  public getDataFromLast24Hours(
-    timeseries: SpinalTimeSeries
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  public getDataFromLast24Hours<V extends SpinalTimeSeriesValue = number>(
+    timeseries: SpinalTimeSeries<V>
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     if (!storeOf(timeseries)) return timeseries.getDataFromLast24Hours();
     const { start, end } = this.getDateFromLastDays(1);
     return readIntervalGen(timeseries, start, end, false);
@@ -478,10 +504,10 @@ export class SpinalServiceTimeseries {
    * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
    * @memberof SpinalServiceTimeseries
    */
-  public getDataFromLastHours(
-    timeseries: SpinalTimeSeries,
+  public getDataFromLastHours<V extends SpinalTimeSeriesValue = number>(
+    timeseries: SpinalTimeSeries<V>,
     numberOfHours: number = 1
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     if (!storeOf(timeseries)) return timeseries.getDataFromLastHours(numberOfHours);
     const { start, end } = this.getDateFromLastHours(numberOfHours);
     return readIntervalGen(timeseries, start, end, false);
@@ -492,9 +518,9 @@ export class SpinalServiceTimeseries {
    * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
    * @memberof SpinalServiceTimeseries
    */
-  public getDataFromYesterday(
-    timeseries: SpinalTimeSeries
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  public getDataFromYesterday<V extends SpinalTimeSeriesValue = number>(
+    timeseries: SpinalTimeSeries<V>
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     if (!storeOf(timeseries)) return timeseries.getDataFromYesterday();
     const end = new Date().setUTCHours(0, 0, 0, -1);
     const start = new Date(end).setUTCHours(0, 0, 0, 0);
@@ -509,12 +535,12 @@ export class SpinalServiceTimeseries {
    * @returns {Promise<SpinalDateValue[]>}
    * @memberof SpinalServiceTimeseries
    */
-  public getFromIntervalTime(
-    timeseries: SpinalTimeSeries,
+  public getFromIntervalTime<V extends SpinalTimeSeriesValue = number>(
+    timeseries: SpinalTimeSeries<V>,
     start: string | number | Date = 0,
     end: string | number | Date = Date.now(),
     includeLastBeforeStart: boolean = false
-  ): Promise<SpinalDateValue[]> {
+  ): Promise<SpinalDateValue<V>[]> {
     return readInterval(timeseries, start, end, includeLastBeforeStart);
   }
 
@@ -526,12 +552,12 @@ export class SpinalServiceTimeseries {
    * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
    * @memberof SpinalServiceTimeseries
    */
-  public getFromIntervalTimeGen(
-    timeseries: SpinalTimeSeries,
+  public getFromIntervalTimeGen<V extends SpinalTimeSeriesValue = number>(
+    timeseries: SpinalTimeSeries<V>,
     start: string | number | Date = 0,
     end: string | number | Date = Date.now(),
     includeLastBeforeStart: boolean = false,
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     return readIntervalGen(timeseries, start, end, includeLastBeforeStart);
   }
 
@@ -540,7 +566,7 @@ export class SpinalServiceTimeseries {
    * @return {Promise<SpinalTimeSeries>}
    * @memberof SpinalServiceTimeseries
    */
-  async getTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries> {
+  async getTimeSeries(endpointNodeId: EndpointId): Promise<SpinalTimeSeries<any>> {
     if (this.timeSeriesDictionnary.has(endpointNodeId)) {
       return this.timeSeriesDictionnary.get(endpointNodeId);
     }
@@ -552,8 +578,41 @@ export class SpinalServiceTimeseries {
     }
     return this.keep(
       endpointNodeId,
-      <Promise<SpinalTimeSeries>>children[0].element.load()
+      <Promise<SpinalTimeSeries<any>>>children[0].element.load()
     );
+  }
+
+  /**
+   * What the series of the endpoint holds: numbers, booleans or texts (undefined when the endpoint has no series)
+   * @param {EndpointId} endpointNodeId
+   * @return {Promise<SpinalTimeSeriesValueType>}
+   * @memberof SpinalServiceTimeseries
+   */
+  async getValueType(endpointNodeId: EndpointId): Promise<SpinalTimeSeriesValueType | undefined> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    return timeSeries ? valueTypeOf(timeSeries) : undefined;
+  }
+
+  /**
+   * How long each value held over the interval, in ms, sorted by value: the time in each state of a boolean or text
+   * series, or of a number series. The value before start counts from start; the last one holds up to end, or now if
+   * earlier. Computed by the hub for a series it keeps.
+   * @param {EndpointId} endpointNodeId
+   * @param {TimeSeriesIntervalDate} timeSeriesIntervalDate
+   * @return {Promise<SpinalDateDuration<any>[]>}
+   * @memberof SpinalServiceTimeseries
+   */
+  async getDurations<V extends SpinalTimeSeriesValue = any>(
+    endpointNodeId: EndpointId,
+    timeSeriesIntervalDate: TimeSeriesIntervalDate
+  ): Promise<SpinalDateDuration<V>[]> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    if (!timeSeries) throw new Error('endpoint have no timeseries');
+    const store = storeOf(timeSeries);
+    if (store) return nativeDurations(store, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end);
+    const start = timeOf(timeSeriesIntervalDate.start, 'start');
+    const end = timeOf(timeSeriesIntervalDate.end, 'end');
+    return durationsOf(await readInterval(timeSeries, start, end, true), start, end);
   }
 
   /**
@@ -589,11 +648,11 @@ export class SpinalServiceTimeseries {
    * @return {Promise<SpinalDateValue[]>}
    * @memberof SpinalServiceTimeseries
    */
-  public async getData(
+  public async getData<V extends SpinalTimeSeriesValue = number>(
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate,
     includeLastBeforeStart: boolean = false
-  ): Promise<SpinalDateValue[]> {
+  ): Promise<SpinalDateValue<V>[]> {
     const timeSeries = await this.getTimeSeries(endpointNodeId);
     if (!timeSeries) throw new Error('endpoint have no timeseries');
     // the array read : the same values, without going through the generator

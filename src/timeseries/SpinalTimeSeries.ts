@@ -32,23 +32,30 @@ import {
 import { genUID } from '../utils/genUID';
 import { loadPtr } from '../utils/loadPtr';
 import { lastDateValue } from '../utils/lastDateValue';
-import { SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
 import { SpinalTimeSeriesArchive } from './SpinalTimeSeriesArchive';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
 import {
   type NativeStore,
   NativeArchiveView,
+  durationsOf,
   hubCreatesNative,
+  hubHasTypes,
   nativeAdd,
   nativeCurrent,
   nativeDay,
   nativeDays,
+  nativeDurations,
   nativeInterval,
   nativeIntervalGen,
   newStore,
   storeOf,
   syncMaxDay,
+  timeOf,
+  valueAs,
+  valueTypeOf,
 } from './native';
 
 /**
@@ -58,9 +65,10 @@ import {
  * @property {Ptr<SpinalTimeSeriesArchive>} archive
  * @property {Ptr<SpinalTimeSeriesArchiveDay>} currentArchive
  * @property {TimeSeries} store the values kept by the hub (2.0): in place of archive and currentArchive
+ * @template V the values: numbers, or booleans or texts for a series kept by the hub (getValueType)
  * @extends {Model}
  */
-export class SpinalTimeSeries extends Model {
+export class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> extends Model {
   /**
    * @static
    * @type {string}
@@ -109,12 +117,15 @@ export class SpinalTimeSeries extends Model {
    * ```
    * @param {boolean} [native] kept by the hub (a `store`, no archive of days); by default when the hub names
    * "timeseries-native" (its series were converted, or it runs with --timeseries-native)
+   * @param {SpinalTimeSeriesValueType} [valueType='number'] 'boolean' or 'text': a series kept by the hub (only the
+   * hub keeps them), by default when the hub names "timeseries-types"; throws if it does not
    * @memberof SpinalTimeSeries
    */
   constructor(
     initialBlockSize: number = SpinalTimeSeriesConfig.INIT_BLOCK_SIZE,
     maxDay: number = SpinalTimeSeriesConfig.MAX_DAY,
-    native?: boolean
+    native?: boolean,
+    valueType: SpinalTimeSeriesValueType = 'number'
   ) {
     super();
     this.archiveProm = null;
@@ -122,11 +133,15 @@ export class SpinalTimeSeries extends Model {
     this.loadPtrDictionary = new Map();
     if (FileSystem._sig_server === false) return;
 
-    if (native ?? hubCreatesNative()) {
+    const typed = valueType !== 'number';
+    if (typed && (native === false || (native === undefined && !hubHasTypes()))) {
+      throw new Error(`a ${valueType} series is kept by the hub: SpinalHub 4.5.0 with timeseries-types is needed`);
+    }
+    if (native ?? (typed || hubCreatesNative())) {
       this.add_attr({
         id: genUID(),
         maxDay,
-        store: newStore(maxDay),
+        store: newStore(maxDay, valueType),
       });
       return;
     }
@@ -147,51 +162,52 @@ export class SpinalTimeSeries extends Model {
    * @param {(number|string|Date)} [start=0]
    * @param {(number|string|Date)} [end=Date.now()]
    * @param {boolean} [includeLastBeforeStart=false] - If true, include the last value before start.
-   * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
+   * @returns {Promise<AsyncIterableIterator<SpinalDateValue<V>>>}
    * @memberof SpinalTimeSeries
    */
   public async getFromIntervalTimeGen(
     start: number | string | Date = 0,
     end: number | string | Date = Date.now(),
     includeLastBeforeStart: boolean = false,
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     const store = storeOf(this);
     if (store) return nativeIntervalGen(store, start, end, includeLastBeforeStart);
     const archive = await this.getArchive();
-    return archive.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
+    // a series of days holds numbers
+    return <AsyncIterableIterator<SpinalDateValue<V>>>(<unknown>archive.getFromIntervalTimeGen(start, end, includeLastBeforeStart));
   }
   /**
    * @param {(number|string|Date)} [start=0]
    * @param {(number|string|Date)} [end=Date.now()]
    * @param {boolean} [includeLastBeforeStart=false] - If true, include the last value before start.
-   * @returns {Promise<SpinalDateValue[]>}
+   * @returns {Promise<SpinalDateValue<V>[]>}
    * @memberof SpinalTimeSeries
    */
   public async getFromIntervalTime(
     start: number | string | Date = 0,
     end: number | string | Date = Date.now(),
     includeLastBeforeStart: boolean = false,
-  ): Promise<SpinalDateValue[]> {
+  ): Promise<SpinalDateValue<V>[]> {
     const store = storeOf(this);
     if (store) return nativeInterval(store, start, end, includeLastBeforeStart);
     const archive = await this.getArchive();
-    return archive.getFromIntervalTime(start, end, includeLastBeforeStart);
+    return <SpinalDateValue<V>[]>(<unknown>archive.getFromIntervalTime(start, end, includeLastBeforeStart));
   }
   /**
    * @returns {Promise<SpinalDateValue>}
    * @memberof SpinalTimeSeries
    */
-  public async getCurrent(): Promise<SpinalDateValue> {
+  public async getCurrent(): Promise<SpinalDateValue<V>> {
     const store = storeOf(this);
     if (store) return nativeCurrent(this, store);
     if (this.maxDay.get() === 0) {
-      return Promise.resolve({
+      return Promise.resolve(<SpinalDateValue<V>>{
         date: NaN,
         value: NaN,
       });
     }
     const currentDay = await this.getCurrentDay();
-    return lastDateValue(currentDay);
+    return <SpinalDateValue<V>>(<unknown>lastDateValue(currentDay));
   }
 
   public async setConfig(
@@ -216,13 +232,15 @@ export class SpinalTimeSeries extends Model {
    * The date defaults to the moment push is called, not to the moment the
    * value is stored : when the archive of the day has to be loaded first, the
    * hub may take long to answer (or be down), and the value keeps its time.
-   * @param {number} value
+   * A value of another type than the series' is converted (see getValueType): a number series takes a boolean as
+   * 1 / 0 and a text as its number, a boolean series a number as true but 0, a text series anything as its text.
+   * @param {V} value
    * @param {(number|string|Date)} [date=Date.now()] the time of the measure
    * @return {*}  {Promise<void>}
    * @memberof SpinalTimeSeries
    */
   public async push(
-    value: number,
+    value: V,
     date: number | string | Date = Date.now()
   ): Promise<void> {
     const time = new Date(date).getTime();
@@ -232,18 +250,18 @@ export class SpinalTimeSeries extends Model {
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
       const day = await this.getDayArchive(time);
-      day.push(value, time);
+      day.push(<number>valueAs(value, 'number'), time);
     }
     archive.purgeArchive(this.maxDay.get());
   }
 
   /**
-   * @param {number} value
+   * @param {V} value converted as push does
    * @returns {Promise<void>}
    * @memberof SpinalTimeSeries
    */
   public async insert(
-    value: number,
+    value: V,
     date: number | string | Date
   ): Promise<void> {
     const store = storeOf(this);
@@ -256,7 +274,7 @@ export class SpinalTimeSeries extends Model {
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
       currentDay = await archive.getOrCreateArchiveAtDate(date);
-      currentDay.insert(value, date);
+      currentDay.insert(<number>valueAs(value, 'number'), date);
     }
     archive.purgeArchive(this.maxDay.get());
   }
@@ -279,6 +297,27 @@ export class SpinalTimeSeries extends Model {
   /** whether the series is kept by the hub (a `store`), not as days of models */
   public isNative(): boolean {
     return storeOf(this) !== undefined;
+  }
+
+  /** what the series holds: numbers (always for a series of days), booleans or texts */
+  public getValueType(): SpinalTimeSeriesValueType {
+    return valueTypeOf(this);
+  }
+
+  /**
+   * How long each value held from start to end, in ms, sorted by value: the time in each state of a boolean or text
+   * series (or of a number series holding a few values). The value before start counts from start; the last one holds
+   * up to end, or now if earlier.
+   */
+  public async getDurations(
+    start: number | string | Date,
+    end: number | string | Date = Date.now()
+  ): Promise<SpinalDateDuration<V>[]> {
+    const store = storeOf(this);
+    if (store) return nativeDurations(store, start, end);
+    const s = timeOf(start, 'start');
+    const e = timeOf(end, 'end');
+    return durationsOf(await this.getFromIntervalTime(s, e, true), s, e);
   }
 
   /**
@@ -355,11 +394,11 @@ export class SpinalTimeSeries extends Model {
   }
 
   /**
-   * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
+   * @returns {Promise<AsyncIterableIterator<SpinalDateValue<V>>>}
    * @memberof SpinalTimeSeries
    */
   public async getDataFromYesterday(): Promise<
-    AsyncIterableIterator<SpinalDateValue>
+    AsyncIterableIterator<SpinalDateValue<V>>
   > {
     const end = new Date().setUTCHours(0, 0, 0, -1);
     const start = new Date(end).setUTCHours(0, 0, 0, 0);
@@ -368,23 +407,23 @@ export class SpinalTimeSeries extends Model {
 
   /**
    * @alias getDataFromLastDays(1)
-   * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
+   * @returns {Promise<AsyncIterableIterator<SpinalDateValue<V>>>}
    * @memberof SpinalTimeSeries
    */
   public getDataFromLast24Hours(): Promise<
-    AsyncIterableIterator<SpinalDateValue>
+    AsyncIterableIterator<SpinalDateValue<V>>
   > {
     return this.getDataFromLastDays(1);
   }
 
   /**
    * @param {number} [numberOfHours=1]
-   * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
+   * @returns {Promise<AsyncIterableIterator<SpinalDateValue<V>>>}
    * @memberof SpinalTimeSeries
    */
   public async getDataFromLastHours(
     numberOfHours: number = 1
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     const end = Date.now();
     const start = new Date();
     start.setUTCHours(start.getUTCHours() - numberOfHours);
@@ -392,12 +431,12 @@ export class SpinalTimeSeries extends Model {
   }
   /**
    * @param {number} [numberOfDays=1]
-   * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
+   * @returns {Promise<AsyncIterableIterator<SpinalDateValue<V>>>}
    * @memberof SpinalTimeSeries
    */
   public async getDataFromLastDays(
     numberOfDays: number = 1
-  ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     const end = Date.now();
     const start = new Date();
     start.setDate(start.getDate() - numberOfDays);

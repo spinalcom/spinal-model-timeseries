@@ -21,8 +21,8 @@ _/!\ SpinalServiceTimeseries is suposed to have only one instance running_
 ### Add data to an Endpoint
 
 ```ts
-pushFromEndpoint(endpointNodeId: EndpointId, value: number | boolean): Promise<boolean>;
-insertFromEndpoint(endpointNodeId: EndpointId, value: number | boolean, date: number | string | Date): Promise<boolean>;
+pushFromEndpoint(endpointNodeId: EndpointId, value: number | boolean | string): Promise<boolean>;
+insertFromEndpoint(endpointNodeId: EndpointId, value: number | boolean | string, date: number | string | Date): Promise<boolean>;
 ```
 
 A pushed value is dated when `pushFromEndpoint` (or `SpinalTimeSeries.push`) is
@@ -89,6 +89,32 @@ figures (`getMean`, `getMax`, ...) itself.
   days at the time of the call).
 - `push` and `insert` resolve once the value is queued: the values of a few ms
   go to the hub in one request, before any read of the series.
+
+### Texts and booleans
+
+A series kept by the hub holds numbers, booleans or texts (SpinalHub feature
+`timeseries-types`): a mode, a state, an alarm flag, a message.
+
+- `pushFromEndpoint(id, 'heat')` creates a text series for an endpoint without
+  one, `pushFromEndpoint(id, true)` a boolean series, on a hub that names
+  `timeseries-native`. Elsewhere a new series holds numbers, as in 1.x.
+- A series keeps its type; a value of another type is converted: a number
+  series takes `true` as 1 and `'21.5'` as 21.5 (a text that is not a number
+  as NaN), a boolean series takes a number as true but 0 and `'true'` /
+  `'false'`, a text series takes anything as its text.
+- `new SpinalTimeSeries<string>(blockSize, maxDay, undefined, 'text')` (or
+  `'boolean'`) creates one directly; it throws on a hub without
+  `timeseries-types`.
+- `getValueType()` on a series, `service.getValueType(endpointId)`: `'number'`,
+  `'boolean'` or `'text'`.
+- Booleans read back as `true` / `false`; the figures (`getMean`, `getSum`,
+  ...) count them as 1 / 0. A text series has no figures (they throw) and no
+  `getDataOfDay`.
+- `getDurations(start, end)` on a series, `service.getDurations(endpointId,
+  interval)`: how long each value held, in ms, sorted by value
+  (`[{ value: 'auto', duration: 3600000 }, ...]`), for any series (computed by
+  the hub for a series it keeps). The value before start counts from start;
+  the last one holds up to end, or now if earlier.
 
 ## Test
 

@@ -77,14 +77,17 @@ function setTimeSeriesMaxDay(timeSeries, maxDay) {
  * The functions below read and write a series of either kind, through the fields of the model: kept by the hub (a
  * `store`, 2.0) or as days of models (1.x), whichever copy of the class it is an instance of.
  */
+/** a value of another type than the series' is converted: see valueAs */
 function addValue(timeSeries, value, date, push) {
     return __awaiter(this, void 0, void 0, function* () {
         const store = (0, native_1.storeOf)(timeSeries);
         if (!store) {
+            // a series of days holds numbers (an older copy of the class only takes them)
+            const n = (0, native_1.valueAs)(value, 'number');
             if (push)
-                yield timeSeries.push(value, date);
+                yield timeSeries.push(n, date);
             else
-                yield timeSeries.insert(value, date);
+                yield timeSeries.insert(n, date);
             return;
         }
         const time = new Date(date).getTime();
@@ -113,6 +116,9 @@ function hubFigure(timeSeries, interval, figure) {
         const store = (0, native_1.storeOf)(timeSeries);
         if (!store)
             return undefined;
+        if (store.kind === 'text') {
+            throw new Error(`a text series has no ${figure}: see getDurations for the time of each value, getData for the values`);
+        }
         const got = yield store.figures(interval.start, interval.end, [figure]);
         return got[figure];
     });
@@ -144,8 +150,12 @@ class SpinalServiceTimeseries {
         this.maxDayAppliers = new Map();
     }
     /**
+     * Adds the value at the time of the call, in the series of the endpoint, created if needed. On a hub that keeps the
+     * series (timeseries-native), a new series takes the type of the value: a text gives a text series, a boolean a
+     * boolean series. Elsewhere, and in a series that exists, the value takes the type of the series: a boolean is 1 / 0
+     * in a number series, a text its number (NaN if it is not one); see SpinalTimeSeries.push.
      * @param {EndpointId} endpointNodeId
-     * @param {(number|boolean)} value
+     * @param {(number|boolean|string)} value
      * @returns {Promise<boolean>}
      * @memberof SpinalServiceTimeseries
      */
@@ -154,12 +164,8 @@ class SpinalServiceTimeseries {
             // the time of the measure : finding the timeseries can wait for the hub
             const date = Date.now();
             try {
-                const timeseries = yield this.getOrCreateTimeSeries(endpointNodeId);
-                let valueToPush = value;
-                if (typeof value === 'boolean') {
-                    valueToPush = value ? 1 : 0;
-                }
-                yield addValue(timeseries, valueToPush, date, true);
+                const timeseries = yield this.getOrCreateTimeSeries(endpointNodeId, (0, native_1.valueTypeFor)(value));
+                yield addValue(timeseries, value, date, true);
             }
             catch (error) {
                 return false;
@@ -168,8 +174,9 @@ class SpinalServiceTimeseries {
         });
     }
     /**
+     * As pushFromEndpoint, at a given date.
      * @param {EndpointId} endpointNodeId
-     * @param {(number|boolean)} value
+     * @param {(number|boolean|string)} value
      * @param {(number|string|Date)} date
      * @returns {Promise<boolean>}
      * @memberof SpinalServiceTimeseries
@@ -177,12 +184,8 @@ class SpinalServiceTimeseries {
     insertFromEndpoint(endpointNodeId, value, date) {
         return __awaiter(this, void 0, void 0, function* () {
             try {
-                const timeseries = yield this.getOrCreateTimeSeries(endpointNodeId);
-                let valueToPush = value;
-                if (typeof value === 'boolean') {
-                    valueToPush = value ? 1 : 0;
-                }
-                yield addValue(timeseries, valueToPush, date, false);
+                const timeseries = yield this.getOrCreateTimeSeries(endpointNodeId, (0, native_1.valueTypeFor)(value));
+                yield addValue(timeseries, value, date, false);
             }
             catch (error) {
                 return false;
@@ -214,16 +217,18 @@ class SpinalServiceTimeseries {
      * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
      * time series first.
      * @param {EndpointId} endpointNodeId
+     * @param {SpinalTimeSeriesValueType} [valueType='number'] the type of a series created, on a hub that keeps the
+     * series (timeseries-native): elsewhere a new series holds numbers. A series that exists keeps its type.
      * @returns {Promise<SpinalTimeSeries>}
      * @memberof SpinalServiceTimeseries
      */
-    getOrCreateTimeSeries(endpointNodeId) {
+    getOrCreateTimeSeries(endpointNodeId, valueType = 'number') {
         return __awaiter(this, void 0, void 0, function* () {
             let timeSeriesProm = this.timeSeriesDictionnary.get(endpointNodeId);
             if (timeSeriesProm === undefined) {
                 // kept before anything is awaited : the calls made meanwhile for the same
                 // endpoint wait for this one, instead of creating a timeseries each
-                timeSeriesProm = this.keep(endpointNodeId, this.loadOrCreateTimeSeries(endpointNodeId));
+                timeSeriesProm = this.keep(endpointNodeId, this.loadOrCreateTimeSeries(endpointNodeId, valueType));
             }
             const timeSeries = yield timeSeriesProm;
             const applyMaxDay = yield this.getMaxDayApplier(endpointNodeId, timeSeries);
@@ -234,7 +239,7 @@ class SpinalServiceTimeseries {
             return timeSeries;
         });
     }
-    loadOrCreateTimeSeries(endpointNodeId) {
+    loadOrCreateTimeSeries(endpointNodeId, valueType) {
         var _a, _b;
         return __awaiter(this, void 0, void 0, function* () {
             const cfg = yield this.getConfigFormEndpoint(endpointNodeId);
@@ -243,7 +248,9 @@ class SpinalServiceTimeseries {
             ]);
             if (children.length === 0) {
                 // create element
-                const timeSeries = new SpinalTimeSeries_1.SpinalTimeSeries((_a = cfg.initialBlockSize) !== null && _a !== void 0 ? _a : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, (_b = cfg.maxDay) !== null && _b !== void 0 ? _b : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY);
+                // booleans and texts only where the new series are kept by the hub: elsewhere the programs not updated yet
+                // read the new series, as days of numbers
+                const timeSeries = new SpinalTimeSeries_1.SpinalTimeSeries((_a = cfg.initialBlockSize) !== null && _a !== void 0 ? _a : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, (_b = cfg.maxDay) !== null && _b !== void 0 ? _b : SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY, undefined, valueType !== 'number' && (0, native_1.hubCreatesNative)() ? valueType : 'number');
                 // create node
                 const node = spinal_env_viewer_graph_service_1.SpinalGraphService.createNode({ timeSeriesId: timeSeries.id.get() }, timeSeries);
                 // push node to parent
@@ -454,6 +461,40 @@ class SpinalServiceTimeseries {
                 return undefined;
             }
             return this.keep(endpointNodeId, children[0].element.load());
+        });
+    }
+    /**
+     * What the series of the endpoint holds: numbers, booleans or texts (undefined when the endpoint has no series)
+     * @param {EndpointId} endpointNodeId
+     * @return {Promise<SpinalTimeSeriesValueType>}
+     * @memberof SpinalServiceTimeseries
+     */
+    getValueType(endpointNodeId) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const timeSeries = yield this.getTimeSeries(endpointNodeId);
+            return timeSeries ? (0, native_1.valueTypeOf)(timeSeries) : undefined;
+        });
+    }
+    /**
+     * How long each value held over the interval, in ms, sorted by value: the time in each state of a boolean or text
+     * series, or of a number series. The value before start counts from start; the last one holds up to end, or now if
+     * earlier. Computed by the hub for a series it keeps.
+     * @param {EndpointId} endpointNodeId
+     * @param {TimeSeriesIntervalDate} timeSeriesIntervalDate
+     * @return {Promise<SpinalDateDuration<any>[]>}
+     * @memberof SpinalServiceTimeseries
+     */
+    getDurations(endpointNodeId, timeSeriesIntervalDate) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const timeSeries = yield this.getTimeSeries(endpointNodeId);
+            if (!timeSeries)
+                throw new Error('endpoint have no timeseries');
+            const store = (0, native_1.storeOf)(timeSeries);
+            if (store)
+                return (0, native_1.nativeDurations)(store, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end);
+            const start = (0, native_1.timeOf)(timeSeriesIntervalDate.start, 'start');
+            const end = (0, native_1.timeOf)(timeSeriesIntervalDate.end, 'end');
+            return (0, native_1.durationsOf)(yield readInterval(timeSeries, start, end, true), start, end);
         });
     }
     /**

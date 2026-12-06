@@ -24,7 +24,8 @@
 
 import * as connector from 'spinal-core-connectorjs';
 import { FileSystem, Lst, Val } from 'spinal-core-connectorjs';
-import type { SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
+import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 
@@ -42,28 +43,31 @@ const MAX_DATE = 8.64e15;
 /** the part of the TimeSeries model of spinal-core-connectorjs this library uses */
 export interface NativeStore {
   maxDay: number;
+  /** numbers, booleans or texts (spinal-core-connectorjs 2.7 with timeseries-types; none before: numbers) */
+  kind?: SpinalTimeSeriesValueType;
   count: number;
   firstDate: number;
   lastDate: number;
-  lastValue: number;
-  insert(value: number, date?: number | string | Date): Promise<void>;
-  add(values: SpinalDateValue[]): Promise<void>;
+  lastValue: SpinalTimeSeriesValue;
+  insert(value: SpinalTimeSeriesValue, date?: number | string | Date): Promise<void>;
+  add(values: SpinalDateValue<any>[]): Promise<void>;
   range(
     start?: number | string | Date,
     end?: number | string | Date,
     options?: { lastBeforeStart?: boolean; limit?: number; startExcluded?: boolean }
-  ): Promise<{ values: SpinalDateValue[]; more: boolean }>;
+  ): Promise<{ values: SpinalDateValue<any>[]; more: boolean }>;
   rangeGen(
     start?: number | string | Date,
     end?: number | string | Date,
     lastBeforeStart?: boolean
-  ): AsyncIterableIterator<SpinalDateValue>;
+  ): AsyncIterableIterator<SpinalDateValue<any>>;
   figures(start: number | string | Date, end: number | string | Date, which: string[]): Promise<Record<string, number>>;
   days(start?: number | string | Date, end?: number | string | Date): Promise<{ day: number; count: number }[]>;
+  durations?(start: number | string | Date, end: number | string | Date): Promise<SpinalDateDuration<any>[]>;
   setMaxDay(maxDay: number): void;
 }
 
-function connectorTimeSeries(): (new (maxDay?: number) => NativeStore) | undefined {
+function connectorTimeSeries(): (new (maxDay?: number, kind?: SpinalTimeSeriesValueType) => NativeStore) | undefined {
   return (<any>connector).TimeSeries;
 }
 
@@ -91,10 +95,57 @@ export function hubCreatesNative(): boolean {
   return !!fs && typeof fs._hub_has === 'function' && fs._hub_has('timeseries-native');
 }
 
-export function newStore(maxDay: number): NativeStore {
+/** whether the hub keeps booleans and texts in its series, and the time each value held (feature timeseries-types) */
+export function hubHasTypes(): boolean {
+  if (!connectorTimeSeries()) return false;
+  const fs: any = (<any>FileSystem).get_inst?.();
+  return !!fs && typeof fs._hub_has === 'function' && fs._hub_has('timeseries-types');
+}
+
+export function newStore(maxDay: number, valueType: SpinalTimeSeriesValueType = 'number'): NativeStore {
   const TimeSeries = connectorTimeSeries();
   if (!TimeSeries) throw new Error('spinal-core-connectorjs 2.7 or later is needed for a series kept by the hub');
-  return new TimeSeries(maxDay);
+  if (valueType === 'number') return new TimeSeries(maxDay);
+  const store = new TimeSeries(maxDay, valueType);
+  if (store.kind !== valueType) {
+    throw new Error(`spinal-core-connectorjs with the time series of booleans and texts is needed for a ${valueType} series`);
+  }
+  return store;
+}
+
+/** the type of the values of a series: numbers for a series of days (1.x) */
+export function valueTypeOf(timeSeries: unknown): SpinalTimeSeriesValueType {
+  return storeOf(timeSeries)?.kind ?? 'number';
+}
+
+/** the type of series a value asks for */
+export function valueTypeFor(value: unknown): SpinalTimeSeriesValueType {
+  if (typeof value === 'string') return 'text';
+  if (typeof value === 'boolean') return 'boolean';
+  return 'number';
+}
+
+/**
+ * A value given to a series of another type: a number series takes a boolean as 1 / 0 and a text as its number (NaN
+ * if it is not one), a boolean series takes a number as true but 0 and the texts "true" / "false" (or a number), a
+ * text series takes anything as its text.
+ */
+export function valueAs(value: unknown, valueType: SpinalTimeSeriesValueType): SpinalTimeSeriesValue {
+  if (valueType === 'text') return typeof value === 'string' ? value : String(value);
+  if (valueType === 'boolean') {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'string') {
+      const text = value.trim().toLowerCase();
+      if (text === 'true') return true;
+      if (text === 'false') return false;
+      value = text === '' ? NaN : Number(text);
+    }
+    const n = Number(value);
+    return isNaN(n) ? NaN : n !== 0;
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'string' && value.trim() === '') return NaN; // Number('') is 0
+  return Number(value);
 }
 
 export function timeOf(date: number | string | Date, what: string): number {
@@ -119,9 +170,9 @@ export function syncMaxDay(timeSeries: any, store: NativeStore): number {
  * queued, as 1.x once the model was changed: the values of a few ms go in one command, sent before any read of the
  * series, so a program pushing to many series one after the other does not wait for each.
  */
-export async function nativeAdd(timeSeries: any, store: NativeStore, value: number, date: number): Promise<void> {
+export async function nativeAdd(timeSeries: any, store: NativeStore, value: unknown, date: number): Promise<void> {
   if (syncMaxDay(timeSeries, store) === 0) return; // 1.x keeps nothing either
-  void store.insert(value, date);
+  void store.insert(valueAs(value, store.kind ?? 'number'), date);
 }
 
 export async function* nativeIntervalGen(
@@ -129,7 +180,7 @@ export async function* nativeIntervalGen(
   start: number | string | Date,
   end: number | string | Date,
   includeLastBeforeStart: boolean
-): AsyncIterableIterator<SpinalDateValue> {
+): AsyncIterableIterator<SpinalDateValue<any>> {
   const s = timeOf(start, 'start');
   const e = timeOf(end, 'end');
   for await (const value of store.rangeGen(s, e, includeLastBeforeStart)) yield value;
@@ -140,21 +191,21 @@ export async function nativeInterval(
   start: number | string | Date,
   end: number | string | Date,
   includeLastBeforeStart: boolean
-): Promise<SpinalDateValue[]> {
-  const out: SpinalDateValue[] = [];
+): Promise<SpinalDateValue<any>[]> {
+  const out: SpinalDateValue<any>[] = [];
   for await (const value of nativeIntervalGen(store, start, end, includeLastBeforeStart)) out.push(value);
   return out;
 }
 
 /** the last value at or before a date, null if none (getLastTimeSeriesAtDate of 1.x) */
-export async function nativeLastAt(store: NativeStore, date: number | string | Date): Promise<SpinalDateValue> {
+export async function nativeLastAt(store: NativeStore, date: number | string | Date): Promise<SpinalDateValue<any>> {
   const time = timeOf(date, 'date');
   const page = await store.range(time, time, { lastBeforeStart: true, limit: 1 });
   return page.values.length > 0 ? page.values[page.values.length - 1] : null;
 }
 
 /** the last value of today (UTC), as 1.x getCurrent gave it: undefined if today has none */
-export async function nativeCurrent(timeSeries: any, store: NativeStore): Promise<SpinalDateValue> {
+export async function nativeCurrent(timeSeries: any, store: NativeStore): Promise<SpinalDateValue<any>> {
   if (timeSeries.maxDay?.get() === 0) return { date: NaN, value: NaN };
   const today = dayOf(Date.now());
   const last = await nativeLastAt(store, today + DAY - 1);
@@ -166,12 +217,15 @@ export async function nativeCurrent(timeSeries: any, store: NativeStore): Promis
  * for the code reading days as 1.x gave them. Rejects as 1.x when the day has no value.
  */
 export async function nativeDay(store: NativeStore, date: number | string | Date): Promise<SpinalTimeSeriesArchiveDay> {
+  if (store.kind === 'text') {
+    throw new Error('a text series has no archive of days: read its values with getFromIntervalTime');
+  }
   const day = dayOf(timeOf(date, 'date'));
   const values = await nativeInterval(store, day, day + DAY - 1, false);
   if (values.length === 0) throw new Error(`Date '${date}' not found.`);
   const archive = new SpinalTimeSeriesArchiveDay(values.length);
   archive.dateDay.set(day);
-  for (const v of values) archive.push(v.value, v.date);
+  for (const v of values) archive.push(Number(v.value), v.date); // a boolean: 1 / 0
   return archive;
 }
 
@@ -182,6 +236,48 @@ export async function nativeDays(
   end: number | string | Date = MAX_DATE
 ): Promise<number[]> {
   return (await store.days(timeOf(start, 'start'), timeOf(end, 'end'))).map((d) => d.day);
+}
+
+/** how long each value held from start to end, computed by the hub */
+export async function nativeDurations(
+  store: NativeStore,
+  start: number | string | Date,
+  end: number | string | Date
+): Promise<SpinalDateDuration<any>[]> {
+  if (typeof store.durations !== 'function') {
+    throw new Error('spinal-core-connectorjs with the time series of booleans and texts is needed for the time per value');
+  }
+  return store.durations(timeOf(start, 'start'), timeOf(end, 'end'));
+}
+
+/**
+ * How long each value held from start to end, as the hub computes it, from the values of the range with the last one
+ * before start (getFromIntervalTime(start, end, true)): the value before start counts from start, the last one holds
+ * up to end, or now if earlier (a value dated after now: up to it); a value that held no time is left out. Sorted by
+ * value (NaN last), false before true, texts in their order.
+ */
+export function durationsOf<V extends SpinalTimeSeriesValue>(
+  values: SpinalDateValue<V>[],
+  start: number,
+  end: number,
+  now: number = Date.now()
+): SpinalDateDuration<V>[] {
+  if (values.length === 0 || end < start) return [];
+  let stop = Math.min(end, now);
+  const last = values[values.length - 1].date;
+  if (last >= start && last > stop) stop = Math.min(end, last);
+  const held = new Map<V, number>(); // NaN is one key, 0 and -0 too
+  for (let i = 0; i < values.length; i += 1) {
+    const from = Math.max(values[i].date, start);
+    const to = i + 1 < values.length ? values[i + 1].date : stop;
+    if (to - from > 0) held.set(values[i].value, (held.get(values[i].value) ?? 0) + to - from);
+  }
+  const order = (a: any, b: any): number => {
+    if (typeof a === 'number' && isNaN(a)) return typeof b === 'number' && isNaN(b) ? 0 : 1;
+    if (typeof b === 'number' && isNaN(b)) return -1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  return [...held.keys()].sort(order).map((value) => ({ value, duration: held.get(value) }));
 }
 
 /**
@@ -218,7 +314,7 @@ export class NativeArchiveView {
     start: number | string | Date = 0,
     end: number | string | Date = Date.now(),
     includeLastBeforeStart: boolean = false
-  ): AsyncIterableIterator<SpinalDateValue> {
+  ): AsyncIterableIterator<SpinalDateValue<any>> {
     return nativeIntervalGen(this.store, start, end, includeLastBeforeStart);
   }
 
@@ -226,11 +322,11 @@ export class NativeArchiveView {
     start: number | string | Date,
     end: number | string | Date = Date.now(),
     includeLastBeforeStart: boolean = false
-  ): Promise<SpinalDateValue[]> {
+  ): Promise<SpinalDateValue<any>[]> {
     return nativeInterval(this.store, start, end, includeLastBeforeStart);
   }
 
-  public getLastTimeSeriesAtDate(date: number | string | Date): Promise<SpinalDateValue> {
+  public getLastTimeSeriesAtDate(date: number | string | Date): Promise<SpinalDateValue<any>> {
     return nativeLastAt(this.store, date);
   }
 

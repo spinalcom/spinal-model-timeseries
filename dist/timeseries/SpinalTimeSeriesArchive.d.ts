@@ -69,7 +69,7 @@ export declare class SpinalTimeSeriesArchive extends Model {
      * It will fetch the last timeseries before or at the given date.
      * @param date
      */
-    getLastTimeSeriesAtDate(date: number | string | Date): Promise<SpinalDateValue>;
+    getLastTimeSeriesAtDate(date: number | string | Date): Promise<SpinalDateValue<number>>;
     /**
      * getFromIntervalTimeGen is prefered.
      * @param {number} start

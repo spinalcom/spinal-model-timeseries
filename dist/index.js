@@ -41,6 +41,7 @@ const SpinalServiceTimeseries_1 = require("./timeseries/SpinalServiceTimeseries"
 exports.default = SpinalServiceTimeseries_1.SpinalServiceTimeseries;
 __exportStar(require("./interfaces/SpinalDateValueArray"), exports);
 __exportStar(require("./interfaces/SpinalDateValue"), exports);
+__exportStar(require("./interfaces/SpinalTimeSeriesValueType"), exports);
 __exportStar(require("./interfaces/TimeSeriesEndpointCfg"), exports);
 __exportStar(require("./interfaces/TimeSeriesIntervalDate"), exports);
 __exportStar(require("./timeseries/SpinalServiceTimeseries"), exports);

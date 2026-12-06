@@ -27,6 +27,7 @@ import { SpinalServiceTimeseries } from './timeseries/SpinalServiceTimeseries';
 export default SpinalServiceTimeseries;
 export * from './interfaces/SpinalDateValueArray';
 export * from './interfaces/SpinalDateValue';
+export * from './interfaces/SpinalTimeSeriesValueType';
 export * from './interfaces/TimeSeriesEndpointCfg';
 export * from './interfaces/TimeSeriesIntervalDate';
 
