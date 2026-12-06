@@ -2,12 +2,14 @@ import { Model, Ptr, type Val, type Str } from 'spinal-core-connectorjs';
 import { SpinalDateValue } from '../interfaces/SpinalDateValue';
 import { SpinalTimeSeriesArchive } from './SpinalTimeSeriesArchive';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
+import { type NativeStore } from './native';
 /**
  * @class SpinalTimeSeries
  * @property {Str} id
  * @property {Val} maxDay
  * @property {Ptr<SpinalTimeSeriesArchive>} archive
  * @property {Ptr<SpinalTimeSeriesArchiveDay>} currentArchive
+ * @property {TimeSeries} store the values kept by the hub (2.0): in place of archive and currentArchive
  * @extends {Model}
  */
 export declare class SpinalTimeSeries extends Model {
@@ -26,6 +28,8 @@ export declare class SpinalTimeSeries extends Model {
     id: Str;
     currentArchive: Ptr<SpinalTimeSeriesArchiveDay>;
     archive: Ptr<SpinalTimeSeriesArchive>;
+    /** a series kept by the hub (SpinalHub 4.5.0 timeseries): its values, with no archive of days */
+    store?: NativeStore;
     archiveProm: Promise<SpinalTimeSeriesArchive>;
     private dayCache;
     private loadPtrDictionary;
@@ -44,12 +48,15 @@ export declare class SpinalTimeSeries extends Model {
      * @param {number} [initialBlockSize=SpinalTimeSeriesConfig.INIT_BLOCK_SIZE]
      * @param {number} [maxDay=SpinalTimeSeriesConfig.MAX_DAY] number of days to keep, default 2 days
      * ```
-     * 0 = keep infinitly
+     * < 0 = keep infinitly
+     * 0 = no timeseries
      * > 0 = nbr of day to keep
      * ```
+     * @param {boolean} [native] kept by the hub (a `store`, no archive of days); by default when the hub names
+     * "timeseries-native" (its series were converted, or it runs with --timeseries-native)
      * @memberof SpinalTimeSeries
      */
-    constructor(initialBlockSize?: number, maxDay?: number);
+    constructor(initialBlockSize?: number, maxDay?: number, native?: boolean);
     /**
      * @param {(number|string|Date)} [start=0]
      * @param {(number|string|Date)} [end=Date.now()]
@@ -96,6 +103,13 @@ export declare class SpinalTimeSeries extends Model {
      * @memberof SpinalTimeSeries
      */
     getDataOfDay(date: number | string | Date): Promise<SpinalTimeSeriesArchiveDay>;
+    /** whether the series is kept by the hub (a `store`), not as days of models */
+    isNative(): boolean;
+    /**
+     * The UTC days with values (the start of each), sorted, from start to end: what `getArchive().getDates()` listed,
+     * for both kinds of series.
+     */
+    getDays(start?: number | string | Date, end?: number | string | Date): Promise<number[]>;
     /**
      * @returns {Promise<SpinalTimeSeriesArchive>}
      * @memberof SpinalTimeSeries

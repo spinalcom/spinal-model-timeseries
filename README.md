@@ -65,7 +65,36 @@ such an archive rebuild `lstDate` from the day each archive of `lstItem` holds
 dates for 25 days, the dates were rebuilt from the days`. The purge waits until
 the lists are aligned again. `archive.realign()` does it on demand.
 
+## Series kept by the hub (2.0)
+
+With SpinalHub 4.5.0 (feature `timeseries`) and spinal-core-connectorjs 2.7, a
+series can be kept by the hub: the `SpinalTimeSeries` node stays (same relation
+`hasTimeSeries`, same type), and holds a `store` in place of the archive of
+days. The methods and the service work the same on both kinds of series: the
+hub keeps the values, drops the days older than `maxDay`, and computes the
+figures (`getMean`, `getMax`, ...) itself.
+
+- New series are kept by the hub only on a hub that names `timeseries-native`:
+  a hub whose series were converted (`spinalhub --convert-timeseries
+  to-native`), or started with `--timeseries-native`. Elsewhere they stay
+  series of days, which the programs still using 1.x read.
+- Convert a hub only once every program reading or writing its series uses 2.0.
+  `spinalhub --convert-timeseries to-models` converts it back.
+- `getDays(start?, end?)`: the UTC days with values (start of each), for both
+  kinds; use it in place of `getArchive().getDates()`.
+- `isNative()`: whether the series is kept by the hub.
+- On a series kept by the hub, `getDataOfDay` gives the values of the day in a
+  `SpinalTimeSeriesArchiveDay` of their own (changing it changes nothing), and
+  `getArchive()` the reading methods of an archive (its `getDates()` is the
+  days at the time of the call).
+- `push` and `insert` resolve once the value is queued: the values of a few ms
+  go to the hub in one request, before any read of the series.
+
 ## Test
+
+With a real hub for the tests of the series kept by the hub (skipped without):
+`SPINALHUB_BIN=/path/to/spinalhub`.
+
 
 On node 24+ test with :
 ```

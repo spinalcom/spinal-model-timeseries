@@ -39,12 +39,14 @@ const loadPtr_1 = require("../utils/loadPtr");
 const lastDateValue_1 = require("../utils/lastDateValue");
 const SpinalTimeSeriesArchive_1 = require("./SpinalTimeSeriesArchive");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
+const native_1 = require("./native");
 /**
  * @class SpinalTimeSeries
  * @property {Str} id
  * @property {Val} maxDay
  * @property {Ptr<SpinalTimeSeriesArchive>} archive
  * @property {Ptr<SpinalTimeSeriesArchiveDay>} currentArchive
+ * @property {TimeSeries} store the values kept by the hub (2.0): in place of archive and currentArchive
  * @extends {Model}
  */
 class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
@@ -53,12 +55,15 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @param {number} [initialBlockSize=SpinalTimeSeriesConfig.INIT_BLOCK_SIZE]
      * @param {number} [maxDay=SpinalTimeSeriesConfig.MAX_DAY] number of days to keep, default 2 days
      * ```
-     * 0 = keep infinitly
+     * < 0 = keep infinitly
+     * 0 = no timeseries
      * > 0 = nbr of day to keep
      * ```
+     * @param {boolean} [native] kept by the hub (a `store`, no archive of days); by default when the hub names
+     * "timeseries-native" (its series were converted, or it runs with --timeseries-native)
      * @memberof SpinalTimeSeries
      */
-    constructor(initialBlockSize = SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, maxDay = SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY) {
+    constructor(initialBlockSize = SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.INIT_BLOCK_SIZE, maxDay = SpinalTimeSeriesConfig_1.SpinalTimeSeriesConfig.MAX_DAY, native) {
         super();
         // the archive of the last day pushed to, at hand for the next pushes
         this.dayCache = null;
@@ -67,6 +72,14 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
         this.loadPtrDictionary = new Map();
         if (spinal_core_connectorjs_1.FileSystem._sig_server === false)
             return;
+        if (native !== null && native !== void 0 ? native : (0, native_1.hubCreatesNative)()) {
+            this.add_attr({
+                id: (0, genUID_1.genUID)(),
+                maxDay,
+                store: (0, native_1.newStore)(maxDay),
+            });
+            return;
+        }
         const archive = new SpinalTimeSeriesArchive_1.SpinalTimeSeriesArchive(initialBlockSize);
         this.archiveProm = Promise.resolve(archive);
         this.add_attr({
@@ -86,6 +99,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getFromIntervalTimeGen(start = 0, end = Date.now(), includeLastBeforeStart = false) {
         return __awaiter(this, void 0, void 0, function* () {
+            const store = (0, native_1.storeOf)(this);
+            if (store)
+                return (0, native_1.nativeIntervalGen)(store, start, end, includeLastBeforeStart);
             const archive = yield this.getArchive();
             return archive.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
         });
@@ -99,6 +115,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getFromIntervalTime(start = 0, end = Date.now(), includeLastBeforeStart = false) {
         return __awaiter(this, void 0, void 0, function* () {
+            const store = (0, native_1.storeOf)(this);
+            if (store)
+                return (0, native_1.nativeInterval)(store, start, end, includeLastBeforeStart);
             const archive = yield this.getArchive();
             return archive.getFromIntervalTime(start, end, includeLastBeforeStart);
         });
@@ -109,6 +128,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getCurrent() {
         return __awaiter(this, void 0, void 0, function* () {
+            const store = (0, native_1.storeOf)(this);
+            if (store)
+                return (0, native_1.nativeCurrent)(this, store);
             if (this.maxDay.get() === 0) {
                 return Promise.resolve({
                     date: NaN,
@@ -121,13 +143,19 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
     }
     setConfig(initialBlockSize, maxDay) {
         return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            archive.initialBlockSize.set(initialBlockSize);
+            const store = (0, native_1.storeOf)(this);
+            // a series kept by the hub has no blocks
+            if (!store) {
+                const archive = yield this.getArchive();
+                archive.initialBlockSize.set(initialBlockSize);
+            }
             if (typeof this.maxDay === 'undefined') {
                 this.add_attr('maxDay', maxDay);
             }
             else
                 this.maxDay.set(maxDay);
+            if (store)
+                (0, native_1.syncMaxDay)(this, store);
         });
     }
     /**
@@ -146,6 +174,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
             const time = new Date(date).getTime();
             if (isNaN(time))
                 throw new Error(`the value [${date}] is not a valid date`);
+            const store = (0, native_1.storeOf)(this);
+            if (store)
+                return (0, native_1.nativeAdd)(this, store, value, time);
             const archive = yield this.getArchive();
             if (this.maxDay.get() !== 0) {
                 const day = yield this.getDayArchive(time);
@@ -161,6 +192,13 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     insert(value, date) {
         return __awaiter(this, void 0, void 0, function* () {
+            const store = (0, native_1.storeOf)(this);
+            if (store) {
+                const time = new Date(date).getTime();
+                if (isNaN(time))
+                    throw new Error(`the value [${date}] is not a valid date`);
+                return (0, native_1.nativeAdd)(this, store, value, time);
+            }
             let currentDay;
             const archive = yield this.getArchive();
             if (this.maxDay.get() !== 0) {
@@ -177,8 +215,37 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getDataOfDay(date) {
         return __awaiter(this, void 0, void 0, function* () {
+            const store = (0, native_1.storeOf)(this);
+            // kept by the hub: the values of the day in a day of their own (changing it changes nothing)
+            if (store)
+                return (0, native_1.nativeDay)(store, date);
             const archive = yield this.getArchive();
             return archive.getArchiveAtDate(date);
+        });
+    }
+    /** whether the series is kept by the hub (a `store`), not as days of models */
+    isNative() {
+        return (0, native_1.storeOf)(this) !== undefined;
+    }
+    /**
+     * The UTC days with values (the start of each), sorted, from start to end: what `getArchive().getDates()` listed,
+     * for both kinds of series.
+     */
+    getDays(start = 0, end = 8.64e15) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const store = (0, native_1.storeOf)(this);
+            if (store)
+                return (0, native_1.nativeDays)(store, start, end);
+            const s = SpinalTimeSeriesArchive_1.SpinalTimeSeriesArchive.normalizeDate(start);
+            const e = new Date(end).getTime();
+            const dates = (yield this.getArchive()).getDates();
+            const days = new Set();
+            for (let idx = 0; idx < dates.length; idx += 1) {
+                const day = dates[idx].get();
+                if (day >= s && day <= e)
+                    days.add(day);
+            }
+            return [...days].sort((a, b) => a - b);
         });
     }
     /**
@@ -186,6 +253,10 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @memberof SpinalTimeSeries
      */
     getArchive() {
+        const store = (0, native_1.storeOf)(this);
+        // kept by the hub: the reading methods of an archive, through the hub
+        if (store)
+            return native_1.NativeArchiveView.of(store);
         if (this.archiveProm !== null)
             return this.archiveProm;
         const promise = ((0, loadPtr_1.loadPtr)(this.loadPtrDictionary, this.archive));
@@ -202,6 +273,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @memberof SpinalTimeSeries
      */
     getCurrentDay() {
+        const store = (0, native_1.storeOf)(this);
+        if (store)
+            return (0, native_1.nativeDay)(store, Date.now());
         return this.getDayArchive(Date.now());
     }
     /**
@@ -229,10 +303,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getDataFromYesterday() {
         return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
             const end = new Date().setUTCHours(0, 0, 0, -1);
             const start = new Date(end).setUTCHours(0, 0, 0, 0);
-            return archive.getFromIntervalTimeGen(start, end);
+            return this.getFromIntervalTimeGen(start, end);
         });
     }
     /**
@@ -250,11 +323,10 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getDataFromLastHours(numberOfHours = 1) {
         return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
             const end = Date.now();
             const start = new Date();
             start.setUTCHours(start.getUTCHours() - numberOfHours);
-            return archive.getFromIntervalTimeGen(start, end);
+            return this.getFromIntervalTimeGen(start, end);
         });
     }
     /**
@@ -264,11 +336,10 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      */
     getDataFromLastDays(numberOfDays = 1) {
         return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
             const end = Date.now();
             const start = new Date();
             start.setDate(start.getDate() - numberOfDays);
-            return archive.getFromIntervalTimeGen(start, end);
+            return this.getFromIntervalTimeGen(start, end);
         });
     }
 }

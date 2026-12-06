@@ -38,6 +38,7 @@ const spinal_env_viewer_plugin_documentation_service_1 = require("spinal-env-vie
 const SpinalTimeSeries_1 = require("./SpinalTimeSeries");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
 const parseIntegerAttribute_1 = require("../utils/parseIntegerAttribute");
+const native_1 = require("./native");
 const CONFIG_CATEGORY = 'default';
 const MAX_DAY_ATTRIBUTE = 'timeSeries maxDay';
 const INITIAL_BLOCK_SIZE_ATTRIBUTE = 'timeSeries initialBlockSize';
@@ -67,11 +68,59 @@ function setTimeSeriesMaxDay(timeSeries, maxDay) {
     }
     else
         timeSeries.maxDay.set(maxDay); // no-op if equal
+    // a series kept by the hub: the hub drops the days older than the maxDay of its store
+    const store = (0, native_1.storeOf)(timeSeries);
+    if (store)
+        (0, native_1.syncMaxDay)(timeSeries, store);
+}
+/*
+ * The functions below read and write a series of either kind, through the fields of the model: kept by the hub (a
+ * `store`, 2.0) or as days of models (1.x), whichever copy of the class it is an instance of.
+ */
+function addValue(timeSeries, value, date, push) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const store = (0, native_1.storeOf)(timeSeries);
+        if (!store) {
+            if (push)
+                yield timeSeries.push(value, date);
+            else
+                yield timeSeries.insert(value, date);
+            return;
+        }
+        const time = new Date(date).getTime();
+        if (isNaN(time))
+            throw new Error(`the value [${date}] is not a valid date`);
+        yield (0, native_1.nativeAdd)(timeSeries, store, value, time);
+    });
+}
+function readInterval(timeSeries, start, end, includeLastBeforeStart) {
+    const store = (0, native_1.storeOf)(timeSeries);
+    if (store)
+        return (0, native_1.nativeInterval)(store, start, end, includeLastBeforeStart);
+    return timeSeries.getFromIntervalTime(start, end, includeLastBeforeStart);
+}
+function readIntervalGen(timeSeries, start, end, includeLastBeforeStart) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const store = (0, native_1.storeOf)(timeSeries);
+        if (store)
+            return (0, native_1.nativeIntervalGen)(store, start, end, includeLastBeforeStart);
+        return timeSeries.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
+    });
+}
+/** the figures computed by the hub for a series it keeps (the formulas below), undefined for a series of days */
+function hubFigure(timeSeries, interval, figure) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const store = (0, native_1.storeOf)(timeSeries);
+        if (!store)
+            return undefined;
+        const got = yield store.figures(interval.start, interval.end, [figure]);
+        return got[figure];
+    });
 }
 /** Applies the defined values only, an undefined one is left unchanged. */
 function applyTimeSeriesConfig(timeSeries, cfg) {
     return __awaiter(this, void 0, void 0, function* () {
-        if (cfg.initialBlockSize !== undefined) {
+        if (cfg.initialBlockSize !== undefined && !(0, native_1.storeOf)(timeSeries)) {
             const archive = yield timeSeries.getArchive();
             archive.initialBlockSize.set(cfg.initialBlockSize);
         }
@@ -110,7 +159,7 @@ class SpinalServiceTimeseries {
                 if (typeof value === 'boolean') {
                     valueToPush = value ? 1 : 0;
                 }
-                yield timeseries.push(valueToPush, date);
+                yield addValue(timeseries, valueToPush, date, true);
             }
             catch (error) {
                 return false;
@@ -133,7 +182,7 @@ class SpinalServiceTimeseries {
                 if (typeof value === 'boolean') {
                     valueToPush = value ? 1 : 0;
                 }
-                yield timeseries.insert(valueToPush, date);
+                yield addValue(timeseries, valueToPush, date, false);
             }
             catch (error) {
                 return false;
@@ -326,6 +375,9 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getCurrent(timeseries) {
+        const store = (0, native_1.storeOf)(timeseries);
+        if (store)
+            return (0, native_1.nativeCurrent)(timeseries, store);
         return timeseries.getCurrent();
     }
     /**
@@ -334,7 +386,10 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getDataFromLast24Hours(timeseries) {
-        return timeseries.getDataFromLast24Hours();
+        if (!(0, native_1.storeOf)(timeseries))
+            return timeseries.getDataFromLast24Hours();
+        const { start, end } = this.getDateFromLastDays(1);
+        return readIntervalGen(timeseries, start, end, false);
     }
     /**
      * @param {SpinalTimeSeries} timeseries
@@ -343,7 +398,10 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getDataFromLastHours(timeseries, numberOfHours = 1) {
-        return timeseries.getDataFromLastHours(numberOfHours);
+        if (!(0, native_1.storeOf)(timeseries))
+            return timeseries.getDataFromLastHours(numberOfHours);
+        const { start, end } = this.getDateFromLastHours(numberOfHours);
+        return readIntervalGen(timeseries, start, end, false);
     }
     /**
      * @param {SpinalTimeSeries} timeseries
@@ -351,7 +409,11 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getDataFromYesterday(timeseries) {
-        return timeseries.getDataFromYesterday();
+        if (!(0, native_1.storeOf)(timeseries))
+            return timeseries.getDataFromYesterday();
+        const end = new Date().setUTCHours(0, 0, 0, -1);
+        const start = new Date(end).setUTCHours(0, 0, 0, 0);
+        return readIntervalGen(timeseries, start, end, false);
     }
     /**
      * @param {SpinalTimeSeries} timeseries
@@ -362,7 +424,7 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getFromIntervalTime(timeseries, start = 0, end = Date.now(), includeLastBeforeStart = false) {
-        return timeseries.getFromIntervalTime(start, end, includeLastBeforeStart);
+        return readInterval(timeseries, start, end, includeLastBeforeStart);
     }
     /**
      * @param {SpinalTimeSeries} timeseries
@@ -373,7 +435,7 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getFromIntervalTimeGen(timeseries, start = 0, end = Date.now(), includeLastBeforeStart = false) {
-        return timeseries.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
+        return readIntervalGen(timeseries, start, end, includeLastBeforeStart);
     }
     /**
      * @param {EndpointId} endpointNodeId
@@ -432,6 +494,15 @@ class SpinalServiceTimeseries {
             return this.getFromIntervalTime(timeSeries, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end, includeLastBeforeStart);
         });
     }
+    /** a figure computed by the hub, for a series it keeps; undefined for a series of days (computed here) */
+    figureOfHub(endpointNodeId, timeSeriesIntervalDate, figure) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const timeSeries = yield this.getTimeSeries(endpointNodeId);
+            if (!timeSeries)
+                throw new Error('endpoint have no timeseries');
+            return hubFigure(timeSeries, timeSeriesIntervalDate, figure);
+        });
+    }
     /**
      * @param {EndpointId} endpointNodeId
      * @param {TimeSeriesIntervalDate} timeSeriesIntervalDate
@@ -440,6 +511,9 @@ class SpinalServiceTimeseries {
      */
     getMean(endpointNodeId, timeSeriesIntervalDate) {
         return __awaiter(this, void 0, void 0, function* () {
+            const fromHub = yield this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'mean');
+            if (fromHub !== undefined)
+                return fromHub;
             const data = yield this.getData(endpointNodeId, timeSeriesIntervalDate);
             if (data.length === 0)
                 return NaN;
@@ -464,6 +538,9 @@ class SpinalServiceTimeseries {
      */
     getMeanWithoutNegativeValues(endpointNodeId, timeSeriesIntervalDate) {
         return __awaiter(this, void 0, void 0, function* () {
+            const fromHub = yield this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'meanPositive');
+            if (fromHub !== undefined)
+                return fromHub;
             const dataNotFiltred = yield this.getData(endpointNodeId, timeSeriesIntervalDate);
             //exclude negative values from data
             const data = dataNotFiltred.filter((x) => {
@@ -493,6 +570,9 @@ class SpinalServiceTimeseries {
      */
     getIntegral(endpointNodeId, timeSeriesIntervalDate) {
         return __awaiter(this, void 0, void 0, function* () {
+            const fromHub = yield this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'integral');
+            if (fromHub !== undefined)
+                return fromHub;
             const data = yield this.getData(endpointNodeId, timeSeriesIntervalDate);
             if (data.length === 0)
                 return NaN;
@@ -514,6 +594,9 @@ class SpinalServiceTimeseries {
      */
     getMax(endpointNodeId, timeSeriesIntervalDate) {
         return __awaiter(this, void 0, void 0, function* () {
+            const fromHub = yield this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'max');
+            if (fromHub !== undefined)
+                return fromHub;
             const data = yield this.getData(endpointNodeId, timeSeriesIntervalDate);
             if (data.length === 0)
                 return 0;
@@ -528,6 +611,9 @@ class SpinalServiceTimeseries {
      */
     getMin(endpointNodeId, timeSeriesIntervalDate) {
         return __awaiter(this, void 0, void 0, function* () {
+            const fromHub = yield this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'min');
+            if (fromHub !== undefined)
+                return fromHub;
             const data = yield this.getData(endpointNodeId, timeSeriesIntervalDate);
             if (data.length === 0)
                 return 0;
@@ -542,6 +628,9 @@ class SpinalServiceTimeseries {
      */
     getSum(endpointNodeId, timeSeriesIntervalDate) {
         return __awaiter(this, void 0, void 0, function* () {
+            const fromHub = yield this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'sum');
+            if (fromHub !== undefined)
+                return fromHub;
             const data = yield this.getData(endpointNodeId, timeSeriesIntervalDate);
             return data.reduce((a, b) => a + b.value, 0);
         });

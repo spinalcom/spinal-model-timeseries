@@ -146,6 +146,8 @@ export declare class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getData(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate, includeLastBeforeStart?: boolean): Promise<SpinalDateValue[]>;
+    /** a figure computed by the hub, for a series it keeps; undefined for a series of days (computed here) */
+    private figureOfHub;
     /**
      * @param {EndpointId} endpointNodeId
      * @param {TimeSeriesIntervalDate} timeSeriesIntervalDate

@@ -36,6 +36,20 @@ import { SpinalDateValue } from '../interfaces/SpinalDateValue';
 import { SpinalTimeSeriesArchive } from './SpinalTimeSeriesArchive';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
+import {
+  type NativeStore,
+  NativeArchiveView,
+  hubCreatesNative,
+  nativeAdd,
+  nativeCurrent,
+  nativeDay,
+  nativeDays,
+  nativeInterval,
+  nativeIntervalGen,
+  newStore,
+  storeOf,
+  syncMaxDay,
+} from './native';
 
 /**
  * @class SpinalTimeSeries
@@ -43,6 +57,7 @@ import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
  * @property {Val} maxDay
  * @property {Ptr<SpinalTimeSeriesArchive>} archive
  * @property {Ptr<SpinalTimeSeriesArchiveDay>} currentArchive
+ * @property {TimeSeries} store the values kept by the hub (2.0): in place of archive and currentArchive
  * @extends {Model}
  */
 export class SpinalTimeSeries extends Model {
@@ -62,6 +77,8 @@ export class SpinalTimeSeries extends Model {
   public id: Str;
   public currentArchive: Ptr<SpinalTimeSeriesArchiveDay>;
   public archive: Ptr<SpinalTimeSeriesArchive>;
+  /** a series kept by the hub (SpinalHub 4.5.0 timeseries): its values, with no archive of days */
+  public store?: NativeStore;
 
   public archiveProm: Promise<SpinalTimeSeriesArchive>;
   // the archive of the last day pushed to, at hand for the next pushes
@@ -86,20 +103,33 @@ export class SpinalTimeSeries extends Model {
    * @param {number} [initialBlockSize=SpinalTimeSeriesConfig.INIT_BLOCK_SIZE]
    * @param {number} [maxDay=SpinalTimeSeriesConfig.MAX_DAY] number of days to keep, default 2 days
    * ```
-   * 0 = keep infinitly
+   * < 0 = keep infinitly
+   * 0 = no timeseries
    * > 0 = nbr of day to keep
    * ```
+   * @param {boolean} [native] kept by the hub (a `store`, no archive of days); by default when the hub names
+   * "timeseries-native" (its series were converted, or it runs with --timeseries-native)
    * @memberof SpinalTimeSeries
    */
   constructor(
     initialBlockSize: number = SpinalTimeSeriesConfig.INIT_BLOCK_SIZE,
-    maxDay: number = SpinalTimeSeriesConfig.MAX_DAY
+    maxDay: number = SpinalTimeSeriesConfig.MAX_DAY,
+    native?: boolean
   ) {
     super();
     this.archiveProm = null;
     this.dayCache = null;
     this.loadPtrDictionary = new Map();
     if (FileSystem._sig_server === false) return;
+
+    if (native ?? hubCreatesNative()) {
+      this.add_attr({
+        id: genUID(),
+        maxDay,
+        store: newStore(maxDay),
+      });
+      return;
+    }
 
     const archive = new SpinalTimeSeriesArchive(initialBlockSize);
     this.archiveProm = Promise.resolve(archive);
@@ -125,6 +155,8 @@ export class SpinalTimeSeries extends Model {
     end: number | string | Date = Date.now(),
     includeLastBeforeStart: boolean = false,
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
+    const store = storeOf(this);
+    if (store) return nativeIntervalGen(store, start, end, includeLastBeforeStart);
     const archive = await this.getArchive();
     return archive.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
   }
@@ -140,6 +172,8 @@ export class SpinalTimeSeries extends Model {
     end: number | string | Date = Date.now(),
     includeLastBeforeStart: boolean = false,
   ): Promise<SpinalDateValue[]> {
+    const store = storeOf(this);
+    if (store) return nativeInterval(store, start, end, includeLastBeforeStart);
     const archive = await this.getArchive();
     return archive.getFromIntervalTime(start, end, includeLastBeforeStart);
   }
@@ -148,6 +182,8 @@ export class SpinalTimeSeries extends Model {
    * @memberof SpinalTimeSeries
    */
   public async getCurrent(): Promise<SpinalDateValue> {
+    const store = storeOf(this);
+    if (store) return nativeCurrent(this, store);
     if (this.maxDay.get() === 0) {
       return Promise.resolve({
         date: NaN,
@@ -162,11 +198,16 @@ export class SpinalTimeSeries extends Model {
     initialBlockSize: number,
     maxDay: number
   ): Promise<void> {
-    const archive = await this.getArchive();
-    archive.initialBlockSize.set(initialBlockSize);
+    const store = storeOf(this);
+    // a series kept by the hub has no blocks
+    if (!store) {
+      const archive = await this.getArchive();
+      archive.initialBlockSize.set(initialBlockSize);
+    }
     if (typeof this.maxDay === 'undefined') {
       this.add_attr('maxDay', maxDay);
     } else this.maxDay.set(maxDay);
+    if (store) syncMaxDay(this, store);
   }
 
   /**
@@ -186,6 +227,8 @@ export class SpinalTimeSeries extends Model {
   ): Promise<void> {
     const time = new Date(date).getTime();
     if (isNaN(time)) throw new Error(`the value [${date}] is not a valid date`);
+    const store = storeOf(this);
+    if (store) return nativeAdd(this, store, value, time);
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
       const day = await this.getDayArchive(time);
@@ -203,6 +246,12 @@ export class SpinalTimeSeries extends Model {
     value: number,
     date: number | string | Date
   ): Promise<void> {
+    const store = storeOf(this);
+    if (store) {
+      const time = new Date(date).getTime();
+      if (isNaN(time)) throw new Error(`the value [${date}] is not a valid date`);
+      return nativeAdd(this, store, value, time);
+    }
     let currentDay: SpinalTimeSeriesArchiveDay;
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
@@ -220,8 +269,37 @@ export class SpinalTimeSeries extends Model {
   public async getDataOfDay(
     date: number | string | Date
   ): Promise<SpinalTimeSeriesArchiveDay> {
+    const store = storeOf(this);
+    // kept by the hub: the values of the day in a day of their own (changing it changes nothing)
+    if (store) return nativeDay(store, date);
     const archive = await this.getArchive();
     return archive.getArchiveAtDate(date);
+  }
+
+  /** whether the series is kept by the hub (a `store`), not as days of models */
+  public isNative(): boolean {
+    return storeOf(this) !== undefined;
+  }
+
+  /**
+   * The UTC days with values (the start of each), sorted, from start to end: what `getArchive().getDates()` listed,
+   * for both kinds of series.
+   */
+  public async getDays(
+    start: number | string | Date = 0,
+    end: number | string | Date = 8.64e15
+  ): Promise<number[]> {
+    const store = storeOf(this);
+    if (store) return nativeDays(store, start, end);
+    const s = SpinalTimeSeriesArchive.normalizeDate(start);
+    const e = new Date(end).getTime();
+    const dates = (await this.getArchive()).getDates();
+    const days = new Set<number>();
+    for (let idx = 0; idx < dates.length; idx += 1) {
+      const day = dates[idx].get();
+      if (day >= s && day <= e) days.add(day);
+    }
+    return [...days].sort((a, b) => a - b);
   }
 
   /**
@@ -229,6 +307,9 @@ export class SpinalTimeSeries extends Model {
    * @memberof SpinalTimeSeries
    */
   public getArchive(): Promise<SpinalTimeSeriesArchive> {
+    const store = storeOf(this);
+    // kept by the hub: the reading methods of an archive, through the hub
+    if (store) return <Promise<SpinalTimeSeriesArchive>>(<unknown>NativeArchiveView.of(store));
     if (this.archiveProm !== null) return this.archiveProm;
     const promise = <Promise<SpinalTimeSeriesArchive>>(
       loadPtr(this.loadPtrDictionary, this.archive)
@@ -246,6 +327,8 @@ export class SpinalTimeSeries extends Model {
    * @memberof SpinalTimeSeries
    */
   public getCurrentDay(): Promise<SpinalTimeSeriesArchiveDay> {
+    const store = storeOf(this);
+    if (store) return nativeDay(store, Date.now());
     return this.getDayArchive(Date.now());
   }
 
@@ -278,10 +361,9 @@ export class SpinalTimeSeries extends Model {
   public async getDataFromYesterday(): Promise<
     AsyncIterableIterator<SpinalDateValue>
   > {
-    const archive = await this.getArchive();
     const end = new Date().setUTCHours(0, 0, 0, -1);
     const start = new Date(end).setUTCHours(0, 0, 0, 0);
-    return archive.getFromIntervalTimeGen(start, end);
+    return this.getFromIntervalTimeGen(start, end);
   }
 
   /**
@@ -303,11 +385,10 @@ export class SpinalTimeSeries extends Model {
   public async getDataFromLastHours(
     numberOfHours: number = 1
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
-    const archive = await this.getArchive();
     const end = Date.now();
     const start = new Date();
     start.setUTCHours(start.getUTCHours() - numberOfHours);
-    return archive.getFromIntervalTimeGen(start, end);
+    return this.getFromIntervalTimeGen(start, end);
   }
   /**
    * @param {number} [numberOfDays=1]
@@ -317,11 +398,10 @@ export class SpinalTimeSeries extends Model {
   public async getDataFromLastDays(
     numberOfDays: number = 1
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
-    const archive = await this.getArchive();
     const end = Date.now();
     const start = new Date();
     start.setDate(start.getDate() - numberOfDays);
-    return archive.getFromIntervalTimeGen(start, end);
+    return this.getFromIntervalTimeGen(start, end);
   }
 }
 

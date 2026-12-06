@@ -34,6 +34,7 @@ import { parseIntegerAttribute } from '../utils/parseIntegerAttribute';
 import type { TimeSeriesEndpointCfg } from '../interfaces/TimeSeriesEndpointCfg';
 import type { TimeSeriesIntervalDate } from '../interfaces/TimeSeriesIntervalDate';
 import type { SpinalDateValue } from '../interfaces/SpinalDateValue';
+import { nativeAdd, nativeCurrent, nativeInterval, nativeIntervalGen, storeOf, syncMaxDay } from './native';
 
 type EndpointId = string;
 
@@ -68,6 +69,65 @@ function setTimeSeriesMaxDay(timeSeries: SpinalTimeSeries, maxDay: number): void
   if (typeof timeSeries.maxDay === 'undefined') {
     timeSeries.add_attr('maxDay', maxDay);
   } else timeSeries.maxDay.set(maxDay); // no-op if equal
+  // a series kept by the hub: the hub drops the days older than the maxDay of its store
+  const store = storeOf(timeSeries);
+  if (store) syncMaxDay(timeSeries, store);
+}
+
+/*
+ * The functions below read and write a series of either kind, through the fields of the model: kept by the hub (a
+ * `store`, 2.0) or as days of models (1.x), whichever copy of the class it is an instance of.
+ */
+
+async function addValue(
+  timeSeries: SpinalTimeSeries,
+  value: number,
+  date: number | string | Date,
+  push: boolean
+): Promise<void> {
+  const store = storeOf(timeSeries);
+  if (!store) {
+    if (push) await timeSeries.push(value, date);
+    else await timeSeries.insert(value, date);
+    return;
+  }
+  const time = new Date(date).getTime();
+  if (isNaN(time)) throw new Error(`the value [${date}] is not a valid date`);
+  await nativeAdd(timeSeries, store, value, time);
+}
+
+function readInterval(
+  timeSeries: SpinalTimeSeries,
+  start: string | number | Date,
+  end: string | number | Date,
+  includeLastBeforeStart: boolean
+): Promise<SpinalDateValue[]> {
+  const store = storeOf(timeSeries);
+  if (store) return nativeInterval(store, start, end, includeLastBeforeStart);
+  return timeSeries.getFromIntervalTime(start, end, includeLastBeforeStart);
+}
+
+async function readIntervalGen(
+  timeSeries: SpinalTimeSeries,
+  start: string | number | Date,
+  end: string | number | Date,
+  includeLastBeforeStart: boolean
+): Promise<AsyncIterableIterator<SpinalDateValue>> {
+  const store = storeOf(timeSeries);
+  if (store) return nativeIntervalGen(store, start, end, includeLastBeforeStart);
+  return timeSeries.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
+}
+
+/** the figures computed by the hub for a series it keeps (the formulas below), undefined for a series of days */
+async function hubFigure(
+  timeSeries: SpinalTimeSeries,
+  interval: TimeSeriesIntervalDate,
+  figure: 'mean' | 'meanPositive' | 'integral' | 'max' | 'min' | 'sum'
+): Promise<number | undefined> {
+  const store = storeOf(timeSeries);
+  if (!store) return undefined;
+  const got = await store.figures(interval.start, interval.end, [figure]);
+  return got[figure];
 }
 
 /** Applies the defined values only, an undefined one is left unchanged. */
@@ -75,7 +135,7 @@ async function applyTimeSeriesConfig(
   timeSeries: SpinalTimeSeries,
   cfg: Partial<TimeSeriesEndpointCfg>
 ): Promise<void> {
-  if (cfg.initialBlockSize !== undefined) {
+  if (cfg.initialBlockSize !== undefined && !storeOf(timeSeries)) {
     const archive = await timeSeries.getArchive();
     archive.initialBlockSize.set(cfg.initialBlockSize);
   }
@@ -125,7 +185,7 @@ export class SpinalServiceTimeseries {
       if (typeof value === 'boolean') {
         valueToPush = value ? 1 : 0;
       }
-      await timeseries.push(<number>valueToPush, date);
+      await addValue(timeseries, <number>valueToPush, date, true);
     } catch (error) {
       return false;
     }
@@ -150,7 +210,7 @@ export class SpinalServiceTimeseries {
       if (typeof value === 'boolean') {
         valueToPush = value ? 1 : 0;
       }
-      await timeseries.insert(<number>valueToPush, date);
+      await addValue(timeseries, <number>valueToPush, date, false);
     } catch (error) {
       return false;
     }
@@ -394,6 +454,8 @@ export class SpinalServiceTimeseries {
    * @memberof SpinalServiceTimeseries
    */
   public getCurrent(timeseries: SpinalTimeSeries): Promise<SpinalDateValue> {
+    const store = storeOf(timeseries);
+    if (store) return nativeCurrent(timeseries, store);
     return timeseries.getCurrent();
   }
 
@@ -405,7 +467,9 @@ export class SpinalServiceTimeseries {
   public getDataFromLast24Hours(
     timeseries: SpinalTimeSeries
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
-    return timeseries.getDataFromLast24Hours();
+    if (!storeOf(timeseries)) return timeseries.getDataFromLast24Hours();
+    const { start, end } = this.getDateFromLastDays(1);
+    return readIntervalGen(timeseries, start, end, false);
   }
 
   /**
@@ -418,7 +482,9 @@ export class SpinalServiceTimeseries {
     timeseries: SpinalTimeSeries,
     numberOfHours: number = 1
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
-    return timeseries.getDataFromLastHours(numberOfHours);
+    if (!storeOf(timeseries)) return timeseries.getDataFromLastHours(numberOfHours);
+    const { start, end } = this.getDateFromLastHours(numberOfHours);
+    return readIntervalGen(timeseries, start, end, false);
   }
 
   /**
@@ -429,7 +495,10 @@ export class SpinalServiceTimeseries {
   public getDataFromYesterday(
     timeseries: SpinalTimeSeries
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
-    return timeseries.getDataFromYesterday();
+    if (!storeOf(timeseries)) return timeseries.getDataFromYesterday();
+    const end = new Date().setUTCHours(0, 0, 0, -1);
+    const start = new Date(end).setUTCHours(0, 0, 0, 0);
+    return readIntervalGen(timeseries, start, end, false);
   }
 
   /**
@@ -446,7 +515,7 @@ export class SpinalServiceTimeseries {
     end: string | number | Date = Date.now(),
     includeLastBeforeStart: boolean = false
   ): Promise<SpinalDateValue[]> {
-    return timeseries.getFromIntervalTime(start, end, includeLastBeforeStart);
+    return readInterval(timeseries, start, end, includeLastBeforeStart);
   }
 
   /**
@@ -463,7 +532,7 @@ export class SpinalServiceTimeseries {
     end: string | number | Date = Date.now(),
     includeLastBeforeStart: boolean = false,
   ): Promise<AsyncIterableIterator<SpinalDateValue>> {
-    return timeseries.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
+    return readIntervalGen(timeseries, start, end, includeLastBeforeStart);
   }
 
   /**
@@ -536,6 +605,17 @@ export class SpinalServiceTimeseries {
     );
   }
 
+  /** a figure computed by the hub, for a series it keeps; undefined for a series of days (computed here) */
+  private async figureOfHub(
+    endpointNodeId: EndpointId,
+    timeSeriesIntervalDate: TimeSeriesIntervalDate,
+    figure: 'mean' | 'meanPositive' | 'integral' | 'max' | 'min' | 'sum'
+  ): Promise<number | undefined> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    if (!timeSeries) throw new Error('endpoint have no timeseries');
+    return hubFigure(timeSeries, timeSeriesIntervalDate, figure);
+  }
+
   /**
    * @param {EndpointId} endpointNodeId
    * @param {TimeSeriesIntervalDate} timeSeriesIntervalDate
@@ -546,6 +626,8 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate
   ): Promise<number> {
+    const fromHub = await this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'mean');
+    if (fromHub !== undefined) return fromHub;
     const data = await this.getData(endpointNodeId, timeSeriesIntervalDate);
     if (data.length === 0) return NaN;
     if (data.length === 1) return data[0].value;
@@ -570,6 +652,8 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate
   ): Promise<number> {
+    const fromHub = await this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'meanPositive');
+    if (fromHub !== undefined) return fromHub;
     const dataNotFiltred = await this.getData(
       endpointNodeId,
       timeSeriesIntervalDate
@@ -602,6 +686,8 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate
   ): Promise<number> {
+    const fromHub = await this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'integral');
+    if (fromHub !== undefined) return fromHub;
     const data = await this.getData(endpointNodeId, timeSeriesIntervalDate);
     if (data.length === 0) return NaN;
     if (data.length === 1) return data[0].value;
@@ -623,6 +709,8 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate
   ): Promise<number> {
+    const fromHub = await this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'max');
+    if (fromHub !== undefined) return fromHub;
     const data = await this.getData(endpointNodeId, timeSeriesIntervalDate);
     if (data.length === 0) return 0;
     return data.reduce((a, b) => (a < b.value ? b.value : a), data[0].value);
@@ -638,6 +726,8 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate
   ): Promise<number> {
+    const fromHub = await this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'min');
+    if (fromHub !== undefined) return fromHub;
     const data = await this.getData(endpointNodeId, timeSeriesIntervalDate);
     if (data.length === 0) return 0;
     return data.reduce((a, b) => (a > b.value ? b.value : a), data[0].value);
@@ -653,6 +743,8 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     timeSeriesIntervalDate: TimeSeriesIntervalDate
   ): Promise<number> {
+    const fromHub = await this.figureOfHub(endpointNodeId, timeSeriesIntervalDate, 'sum');
+    if (fromHub !== undefined) return fromHub;
     const data = await this.getData(endpointNodeId, timeSeriesIntervalDate);
     return data.reduce((a, b) => a + b.value, 0);
   }
