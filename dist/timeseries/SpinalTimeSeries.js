@@ -190,7 +190,7 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
             const archive = yield this.getArchive();
             if (this.maxDay.get() !== 0) {
                 const day = yield this.getDayArchive(time);
-                day.push((0, native_1.valueAs)(value, 'number'), time);
+                day.push((0, native_1.roundForSeries)(this, (0, native_1.valueAs)(value, 'number')), time);
             }
             archive.purgeArchive(this.maxDay.get());
         });
@@ -213,7 +213,7 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
             const archive = yield this.getArchive();
             if (this.maxDay.get() !== 0) {
                 currentDay = yield archive.getOrCreateArchiveAtDate(date);
-                currentDay.insert((0, native_1.valueAs)(value, 'number'), date);
+                currentDay.insert((0, native_1.roundForSeries)(this, (0, native_1.valueAs)(value, 'number')), date);
             }
             archive.purgeArchive(this.maxDay.get());
         });

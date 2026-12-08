@@ -31,7 +31,10 @@ import {
   SpinalServiceTimeseries,
   SpinalTimeSeries,
   parseIntegerAttribute,
+  parseDecimalsAttribute,
 } from '../../src';
+import { roundTo } from '../../src/timeseries/native';
+import { SPINAL_RELATION_PTR_LST_TYPE } from 'spinal-env-viewer-graph-service';
 
 const MAX_DAY = 'timeSeries maxDay';
 const DAY_MS = 86400000;
@@ -309,5 +312,93 @@ describe('SpinalServiceTimeseries "timeSeries maxDay" attribute', () => {
 
     assert.strictEqual(timeSeries.maxDay.get(), -1);
     assert.strictEqual((await getAttribute(node, MAX_DAY)).value.get(), '');
+  });
+});
+
+describe('parseDecimalsAttribute and roundTo', () => {
+  it('takes 0 to 9 and none', () => {
+    assert.strictEqual(parseDecimalsAttribute('2'), 2);
+    assert.strictEqual(parseDecimalsAttribute(' 0 '), 0);
+    assert.strictEqual(parseDecimalsAttribute(9), 9);
+    assert.strictEqual(parseDecimalsAttribute('None'), -1);
+    assert.strictEqual(parseDecimalsAttribute('-1'), -1);
+    for (const value of ['10', '-2', '0.5', '', 'abc', '2 decimals', null, undefined]) {
+      assert.strictEqual(parseDecimalsAttribute(value), undefined, String(value));
+    }
+  });
+
+  it('rounds as the hub does: half away from zero, no -0, large and non-finite values as they are', () => {
+    assert.strictEqual(roundTo(21.346, 2), 21.35);
+    assert.strictEqual(roundTo(21.345, 2), 21.35);
+    assert.strictEqual(roundTo(0.1 + 0.2, 2), 0.3);
+    assert.strictEqual(roundTo(2.5, 0), 3);
+    assert.strictEqual(roundTo(-2.5, 0), -3);
+    assert.ok(Object.is(roundTo(-0.004, 2), 0));
+    assert.strictEqual(roundTo(1e300, 2), 1e300);
+    assert.ok(Number.isNaN(roundTo(NaN, 2)));
+    assert.strictEqual(roundTo(1.23456789012, 9), 1.23456789);
+    assert.strictEqual(roundTo(5.55555, -1), 5.55555);
+  });
+});
+
+describe('SpinalServiceTimeseries "timeSeries decimals" attribute', () => {
+  const warnings: string[] = [];
+  const consoleWarn = console.warn;
+  beforeEach(() => {
+    warnings.length = 0;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.join(' '));
+    };
+  });
+  afterEach(() => {
+    console.warn = consoleWarn;
+  });
+
+  const lastValue = async (service: SpinalServiceTimeseries, id: string) =>
+    (await service.getCurrent(await service.getOrCreateTimeSeries(id))).value;
+
+  it('rounds to 2 decimals when the endpoint has no attribute, without creating it', async () => {
+    const service = new SpinalServiceTimeseries();
+    const { id, node } = await createEndpoint('-1');
+    await service.pushFromEndpoint(id, 21.346);
+    assert.strictEqual(await lastValue(service, id), 21.35);
+    assert.strictEqual(await getAttribute(node, 'timeSeries decimals'), undefined);
+    // a program pushing to the series it got from the service: rounded too
+    const timeSeries = await service.getOrCreateTimeSeries(id);
+    await timeSeries.push(1.23456);
+    assert.strictEqual((await timeSeries.getCurrent()).value, 1.23);
+  });
+
+  it('follows the attribute: a number of decimals, none, and an invalid value reported once', async () => {
+    const service = new SpinalServiceTimeseries();
+    const { id, node } = await createEndpoint('-1');
+    await setAttribute(node, 'timeSeries decimals', '3');
+    await service.pushFromEndpoint(id, 21.34567);
+    assert.strictEqual(await lastValue(service, id), 21.346);
+    const attr = await getAttribute(node, 'timeSeries decimals');
+    attr.value.set('none');
+    await service.pushFromEndpoint(id, 21.34567);
+    assert.strictEqual(await lastValue(service, id), 21.34567);
+    attr.value.set('0');
+    await service.pushFromEndpoint(id, 21.6);
+    assert.strictEqual(await lastValue(service, id), 22);
+    attr.value.set('two');
+    await service.pushFromEndpoint(id, 21.6);
+    await service.pushFromEndpoint(id, 21.4);
+    assert.strictEqual(await lastValue(service, id), 21, 'an invalid value keeps the decimals of before');
+    assert.strictEqual(warnings.filter((w) => w.includes('timeSeries decimals')).length, 1);
+  });
+});
+
+describe('SpinalServiceTimeseries: a missing "timeSeries maxDay" on an endpoint with a series', () => {
+  it('is created with the retention of the series (set by a conversion), not the default', async () => {
+    const { id, node } = await createEndpoint();
+    const timeSeries = new SpinalTimeSeries(50, 365);
+    const tsNode = SpinalGraphService.createNode({ timeSeriesId: timeSeries.id.get() }, timeSeries);
+    await SpinalGraphService.addChild(id, tsNode, SpinalTimeSeries.relationName, SPINAL_RELATION_PTR_LST_TYPE);
+    const service = new SpinalServiceTimeseries();
+    const got = await service.getOrCreateTimeSeries(id);
+    assert.strictEqual(got.maxDay.get(), 365);
+    assert.strictEqual((await getAttribute(node, MAX_DAY)).value.get(), '365');
   });
 });

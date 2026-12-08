@@ -51,7 +51,7 @@ var __asyncGenerator = (this && this.__asyncGenerator) || function (thisArg, _ar
     function settle(f, v) { if (f(v), q.shift(), q.length) resume(q[0][0], q[0][1]); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NativeArchiveView = exports.durationsOf = exports.nativeDurations = exports.nativeDays = exports.nativeDay = exports.nativeCurrent = exports.nativeLastAt = exports.nativeInterval = exports.nativeIntervalGen = exports.nativeAdd = exports.syncMaxDay = exports.dayOf = exports.timeOf = exports.valueAs = exports.valueTypeFor = exports.valueTypeOf = exports.newStore = exports.hubHasTypes = exports.hubCreatesNative = exports.storeOf = exports.DAY = void 0;
+exports.NativeArchiveView = exports.durationsOf = exports.nativeDurations = exports.nativeDays = exports.nativeDay = exports.nativeCurrent = exports.nativeLastAt = exports.nativeInterval = exports.nativeIntervalGen = exports.nativeAdd = exports.syncMaxDay = exports.dayOf = exports.timeOf = exports.valueAs = exports.valueTypeFor = exports.valueTypeOf = exports.newStore = exports.hubHasTypes = exports.hubCreatesNative = exports.storeOf = exports.roundForSeries = exports.setSeriesDecimals = exports.roundTo = exports.DAY = void 0;
 const connector = require("spinal-core-connectorjs");
 const spinal_core_connectorjs_1 = require("spinal-core-connectorjs");
 const SpinalTimeSeriesConfig_1 = require("../SpinalTimeSeriesConfig");
@@ -65,6 +65,48 @@ const SpinalTimeSeriesArchiveDay_1 = require("./SpinalTimeSeriesArchiveDay");
 exports.DAY = 86400000;
 /** the last date a Date can hold: the start of a range that gives the last value */
 const MAX_DATE = 8.64e15;
+const SCALE = [1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9];
+/**
+ * value rounded to decimals as the hub does (SpinalHub TimeSeries::round_to): half away from zero; -1, NaN, the
+ * infinities and numbers too large to have decimals as they are; never -0
+ */
+function roundTo(value, decimals) {
+    if (decimals < 0 || !Number.isFinite(value))
+        return value;
+    const p = SCALE[Math.min(decimals, SCALE.length - 1)];
+    const scaled = value * p;
+    if (!(Math.abs(scaled) < 4503599627370496))
+        return value;
+    const r = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / p;
+    return r === 0 ? 0 : r;
+}
+exports.roundTo = roundTo;
+/** the decimals of each series, set from the endpoint before each write (not a field of the model: not shared) */
+const decimalsOfSeries = new WeakMap();
+/** the decimals the numbers written to the series keep from now on; given to its store on a hub that rounds */
+function setSeriesDecimals(timeSeries, decimals) {
+    decimalsOfSeries.set(timeSeries, decimals);
+    const store = storeOf(timeSeries);
+    if (store)
+        syncDecimals(store, decimals);
+}
+exports.setSeriesDecimals = setSeriesDecimals;
+/** a number written to the series, rounded to its decimals (other values, or a series with none set: as they are) */
+function roundForSeries(timeSeries, value) {
+    const decimals = decimalsOfSeries.get(timeSeries);
+    if (decimals === undefined || typeof value !== 'number')
+        return value;
+    return roundTo(value, decimals);
+}
+exports.roundForSeries = roundForSeries;
+/** the store rounds too (and keeps the setting for a compressed storage), on a hub naming timeseries-decimals */
+function syncDecimals(store, decimals) {
+    if (typeof store.setDecimals !== 'function' || store.decimals === decimals)
+        return;
+    const hasDecimals = store.constructor.hasDecimals;
+    if (typeof hasDecimals === 'function' && hasDecimals())
+        store.setDecimals(decimals);
+}
 function connectorTimeSeries() {
     return connector.TimeSeries;
 }
@@ -191,7 +233,7 @@ function nativeAdd(timeSeries, store, value, date) {
     return __awaiter(this, void 0, void 0, function* () {
         if (syncMaxDay(timeSeries, store) === 0)
             return; // 1.x keeps nothing either
-        void store.insert(valueAs(value, (_a = store.kind) !== null && _a !== void 0 ? _a : 'number'), date);
+        void store.insert(roundForSeries(timeSeries, valueAs(value, (_a = store.kind) !== null && _a !== void 0 ? _a : 'number')), date);
     });
 }
 exports.nativeAdd = nativeAdd;

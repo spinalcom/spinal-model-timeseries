@@ -27,5 +27,7 @@ exports.SpinalTimeSeriesConfig = void 0;
 exports.SpinalTimeSeriesConfig = {
     MAX_DAY: 2,
     INIT_BLOCK_SIZE: 50,
+    /** decimals the numbers written keep when the endpoint has no attribute "timeSeries decimals" (-1: as they come) */
+    DECIMALS: 2,
 };
 //# sourceMappingURL=SpinalTimeSeriesConfig.js.map

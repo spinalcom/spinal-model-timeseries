@@ -31,6 +31,7 @@ import { SpinalAttribute } from 'spinal-models-documentation';
 import { SpinalTimeSeries } from './SpinalTimeSeries';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
 import { parseIntegerAttribute } from '../utils/parseIntegerAttribute';
+import { parseDecimalsAttribute } from '../utils/parseDecimalsAttribute';
 import type { TimeSeriesEndpointCfg } from '../interfaces/TimeSeriesEndpointCfg';
 import type { TimeSeriesIntervalDate } from '../interfaces/TimeSeriesIntervalDate';
 import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
@@ -43,6 +44,8 @@ import {
   nativeDurations,
   nativeInterval,
   nativeIntervalGen,
+  roundForSeries,
+  setSeriesDecimals,
   storeOf,
   syncMaxDay,
   timeOf,
@@ -55,6 +58,7 @@ type EndpointId = string;
 
 const CONFIG_CATEGORY = 'default';
 const MAX_DAY_ATTRIBUTE = 'timeSeries maxDay';
+const DECIMALS_ATTRIBUTE = 'timeSeries decimals';
 const INITIAL_BLOCK_SIZE_ATTRIBUTE = 'timeSeries initialBlockSize';
 
 /**
@@ -103,8 +107,8 @@ async function addValue(
 ): Promise<void> {
   const store = storeOf(timeSeries);
   if (!store) {
-    // a series of days holds numbers (an older copy of the class only takes them)
-    const n = <number>valueAs(value, 'number');
+    // a series of days holds numbers (an older copy of the class only takes them, and does not round)
+    const n = roundForSeries(timeSeries, <number>valueAs(value, 'number'));
     if (push) await timeSeries.push(n, date);
     else await timeSeries.insert(n, date);
     return;
@@ -166,10 +170,11 @@ async function applyTimeSeriesConfig(
 function warnInvalidAttribute(
   endpointNodeId: EndpointId,
   label: string,
-  raw: unknown
+  raw: unknown,
+  expected: string = 'a valid integer'
 ): void {
   console.warn(
-    `[spinal-model-timeseries] endpoint ${endpointNodeId}: "${label}" = "${raw}" is not a valid integer, ignored`
+    `[spinal-model-timeseries] endpoint ${endpointNodeId}: "${label}" = "${raw}" is not ${expected}, ignored`
   );
 }
 
@@ -178,14 +183,14 @@ function warnInvalidAttribute(
  */
 export class SpinalServiceTimeseries {
   private timeSeriesDictionnary: Map<EndpointId, Promise<SpinalTimeSeries<any>>>;
-  private maxDayAppliers: Map<EndpointId, Promise<(() => void) | undefined>>;
+  private configAppliers: Map<EndpointId, Promise<(() => void) | undefined>>;
   /**
    *Creates an instance of SpinalServiceTimeseries.
    * @memberof SpinalServiceTimeseries
    */
   constructor() {
     this.timeSeriesDictionnary = new Map();
-    this.maxDayAppliers = new Map();
+    this.configAppliers = new Map();
   }
 
   /**
@@ -254,9 +259,9 @@ export class SpinalServiceTimeseries {
   }
 
   /**
-   * Also sets the time series `maxDay` from the endpoint attribute
-   * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
-   * time series first.
+   * Also sets the time series `maxDay` and decimals from the endpoint attributes
+   * "timeSeries maxDay" and "timeSeries decimals" on each call (see
+   * getConfigApplier), whoever loaded the time series first.
    * @param {EndpointId} endpointNodeId
    * @param {SpinalTimeSeriesValueType} [valueType='number'] the type of a series created, on a hub that keeps the
    * series (timeseries-native): elsewhere a new series holds numbers. A series that exists keeps its type.
@@ -277,11 +282,11 @@ export class SpinalServiceTimeseries {
       );
     }
     const timeSeries = await timeSeriesProm;
-    const applyMaxDay = await this.getMaxDayApplier(endpointNodeId, timeSeries);
+    const applyConfig = await this.getConfigApplier(endpointNodeId, timeSeries);
     // on each call, as the caller is about to write and the purge reads maxDay:
     // the attribute may have changed since the last call, or another program
     // may have written a stale maxDay
-    applyMaxDay?.();
+    applyConfig?.();
     return timeSeries;
   }
 
@@ -289,11 +294,11 @@ export class SpinalServiceTimeseries {
     endpointNodeId: EndpointId,
     valueType: SpinalTimeSeriesValueType
   ): Promise<SpinalTimeSeries<any>> {
-    const cfg = await this.getConfigFormEndpoint(endpointNodeId);
     const children = await SpinalGraphService.getChildren(endpointNodeId, [
       SpinalTimeSeries.relationName,
     ]);
     if (children.length === 0) {
+      const cfg = await this.getConfigFormEndpoint(endpointNodeId);
       // create element
       // booleans and texts only where the new series are kept by the hub: elsewhere the programs not updated yet
       // read the new series, as days of numbers
@@ -318,6 +323,10 @@ export class SpinalServiceTimeseries {
       return timeSeries;
     }
     const timeSeries = await (<Promise<SpinalTimeSeries<any>>>children[0].element.load());
+    // a missing "timeSeries maxDay" gets the retention of the series (set by a conversion of the hub, for one), not
+    // the default: the attribute is what each write applies
+    const own = typeof timeSeries.maxDay?.get === 'function' ? timeSeries.maxDay.get() : undefined;
+    const cfg = await this.getConfigFormEndpoint(endpointNodeId, own);
     // not timeSeries.setConfig: it needs both values (cfg may lack one)
     await applyTimeSeriesConfig(timeSeries, cfg);
     return timeSeries;
@@ -339,16 +348,19 @@ export class SpinalServiceTimeseries {
 
   /**
    * Reads the config from the endpoint attributes of the category "default".
-   * A missing attribute is created with its default value. A value present but
-   * invalid is left untouched, reported and returned as undefined: a new time
-   * series then gets the default, an existing one keeps its own value.
+   * A missing attribute is created with its default value (maxDay: the one of
+   * an existing series, seriesMaxDay). A value present but invalid is left
+   * untouched, reported and returned as undefined: a new time series then gets
+   * the default, an existing one keeps its own value.
    * @private
    * @param {EndpointId} endpointNodeId
+   * @param {number} [seriesMaxDay] the maxDay of the series of the endpoint, if it has one
    * @return {*}  {Promise<Partial<TimeSeriesEndpointCfg>>}
    * @memberof SpinalServiceTimeseries
    */
   private async getConfigFormEndpoint(
-    endpointNodeId: EndpointId
+    endpointNodeId: EndpointId,
+    seriesMaxDay?: number
   ): Promise<Partial<TimeSeriesEndpointCfg>> {
     try {
       const node = SpinalGraphService.getRealNode(endpointNodeId);
@@ -384,7 +396,7 @@ export class SpinalServiceTimeseries {
       return {
         maxDay: await readOrCreate(
           MAX_DAY_ATTRIBUTE,
-          SpinalTimeSeriesConfig.MAX_DAY,
+          seriesMaxDay !== undefined && Number.isInteger(seriesMaxDay) ? seriesMaxDay : SpinalTimeSeriesConfig.MAX_DAY,
           () => true
         ),
         initialBlockSize: await readOrCreate(
@@ -401,12 +413,18 @@ export class SpinalServiceTimeseries {
   }
 
   /**
-   * The function that sets `timeSeries.maxDay` from the endpoint attribute
-   * "timeSeries maxDay" (a string), which is the source of truth. It looks the
-   * attribute up by label on each call, so it follows a value edited or
-   * replaced, and an attribute deleted then created again. A value that is not
-   * an integer is ignored and the current one kept (`Number('')` is 0, and a
-   * `maxDay` of 0 clears the archive); it is reported once, not on each call.
+   * The function that sets, from the endpoint attributes (the source of truth):
+   * - `timeSeries.maxDay` from "timeSeries maxDay" (a string). A value that is
+   *   not an integer is ignored and the current one kept (`Number('')` is 0,
+   *   and a `maxDay` of 0 clears the archive).
+   * - the decimals the numbers written next keep from "timeSeries decimals":
+   *   `0` to `9`, or `none` (as they come). A missing attribute gives
+   *   SpinalTimeSeriesConfig.DECIMALS (2), and is not created; an invalid one is
+   *   ignored (the decimals of before, or the default the first time). On a hub
+   *   naming timeseries-decimals the series kept by the hub gets them too.
+   * It looks the attributes up by label on each call, so it follows a value
+   * edited or replaced, and an attribute deleted then created again. An invalid
+   * value is reported once, not on each call.
    *
    * Created once per endpoint. `maxDay` itself is not watched: it may differ
    * from the attribute until the next call, which is fine as the purge only
@@ -418,16 +436,16 @@ export class SpinalServiceTimeseries {
    * category cannot be read (the next call tries again). Never rejects.
    * @memberof SpinalServiceTimeseries
    */
-  private getMaxDayApplier(
+  private getConfigApplier(
     endpointNodeId: EndpointId,
     timeSeries: SpinalTimeSeries<any>
   ): Promise<(() => void) | undefined> {
-    let applier = this.maxDayAppliers.get(endpointNodeId);
+    let applier = this.configAppliers.get(endpointNodeId);
     if (applier === undefined) {
-      applier = this.createMaxDayApplier(endpointNodeId, timeSeries).catch(
+      applier = this.createConfigApplier(endpointNodeId, timeSeries).catch(
         (error) => {
           // runs after the set below: the next call tries again
-          this.maxDayAppliers.delete(endpointNodeId);
+          this.configAppliers.delete(endpointNodeId);
           console.warn(
             `[spinal-model-timeseries] cannot read "${MAX_DAY_ATTRIBUTE}" of endpoint ${endpointNodeId}:`,
             error
@@ -435,12 +453,12 @@ export class SpinalServiceTimeseries {
           return undefined;
         }
       );
-      this.maxDayAppliers.set(endpointNodeId, applier);
+      this.configAppliers.set(endpointNodeId, applier);
     }
     return applier;
   }
 
-  private async createMaxDayApplier(
+  private async createConfigApplier(
     endpointNodeId: EndpointId,
     timeSeries: SpinalTimeSeries<any>
   ): Promise<() => void> {
@@ -455,22 +473,48 @@ export class SpinalServiceTimeseries {
     );
     const attributes = category.element;
 
-    let lastInvalidValue: unknown;
-    return (): void => {
+    let lastInvalidMaxDay: unknown;
+    let lastInvalidDecimals: unknown;
+    let decimals = SpinalTimeSeriesConfig.DECIMALS;
+    const applyMaxDay = (): void => {
       const attr = findAttributeByLabel(attributes, MAX_DAY_ATTRIBUTE);
       if (attr === undefined) return;
       const raw = attr.value?.get();
       const maxDay = parseIntegerAttribute(raw);
       if (maxDay === undefined) {
         // called before each write: report a value once
-        if (raw !== lastInvalidValue) {
+        if (raw !== lastInvalidMaxDay) {
           warnInvalidAttribute(endpointNodeId, MAX_DAY_ATTRIBUTE, raw);
         }
-        lastInvalidValue = raw;
+        lastInvalidMaxDay = raw;
         return;
       }
-      lastInvalidValue = undefined;
+      lastInvalidMaxDay = undefined;
       setTimeSeriesMaxDay(timeSeries, maxDay);
+    };
+    const applyDecimals = (): void => {
+      const attr = findAttributeByLabel(attributes, DECIMALS_ATTRIBUTE);
+      if (attr === undefined) {
+        decimals = SpinalTimeSeriesConfig.DECIMALS;
+        lastInvalidDecimals = undefined;
+      } else {
+        const raw = attr.value?.get();
+        const value = parseDecimalsAttribute(raw);
+        if (value === undefined) {
+          if (raw !== lastInvalidDecimals) {
+            warnInvalidAttribute(endpointNodeId, DECIMALS_ATTRIBUTE, raw, '0 to 9 or none');
+          }
+          lastInvalidDecimals = raw;
+        } else {
+          lastInvalidDecimals = undefined;
+          decimals = value;
+        }
+      }
+      setSeriesDecimals(timeSeries, decimals);
+    };
+    return (): void => {
+      applyMaxDay();
+      applyDecimals();
     };
   }
 

@@ -12,3 +12,4 @@ export * from './timeseries/SpinalTimeSeries';
 export * from './SpinalTimeSeriesConfig';
 export * from './utils/asyncGenToArray';
 export * from './utils/parseIntegerAttribute';
+export * from './utils/parseDecimalsAttribute';

@@ -274,6 +274,31 @@ const near = (a: number, b: number) => a === b || (isNaN(a) && isNaN(b)) || Math
     assert.ok(series.isNative());
     assert.ok(await until(() => (<any>series.store).count === 2), `count ${(<any>series.store).count}`);
   });
+
+  it('rounds to 2 decimals by default, as the endpoint attribute "timeSeries decimals" says, and so does the hub', async () => {
+    const { attributeService } = require('spinal-env-viewer-plugin-documentation-service');
+    const service = new SpinalServiceTimeseries();
+    const id: string = SpinalGraphService.createNode({ name: 'rounded', type: 'BmsEndpoint' }, new Model());
+    const node = SpinalGraphService.getRealNode(id);
+    await store(conn, node, '/__users__/admin/rounded');
+    const t0 = Date.now() - 10000;
+    assert.ok(await service.insertFromEndpoint(id, 21.346, t0));
+    const series = await service.getTimeSeries(id);
+    const hubStore = <any>series.store;
+    assert.ok(await until(() => hubStore.decimals === 2), `decimals of the node ${hubStore.decimals}`);
+    // a program writing to the node directly is rounded by the hub (once the change of the node reached it)
+    await hubStore.insert(1.23456, t0 + 1000);
+    // in the hub before the decimals change: a change of the node goes before the values still queued
+    assert.ok(await until(() => hubStore.count === 2), `count ${hubStore.count}`);
+    await attributeService.addAttributeByCategoryName(node, 'default', 'timeSeries decimals', 'none');
+    assert.ok(await service.insertFromEndpoint(id, 3.14159, t0 + 2000));
+    assert.ok(await until(() => hubStore.decimals === -1), `decimals after none ${hubStore.decimals}`);
+    await sleep(100);
+    assert.ok(await service.insertFromEndpoint(id, 2.71828, t0 + 3000));
+    assert.ok(await until(() => hubStore.count === 4), `count ${hubStore.count}`);
+    const got = (await service.getData(id, { start: t0 - 1, end: Date.now() })).map((v) => v.value);
+    assert.deepStrictEqual(got, [21.35, 1.23, 3.14159, 2.71828]);
+  });
 });
 
 describe('time series values of another type, time per value (no hub)', () => {

@@ -8,7 +8,7 @@ type EndpointId = string;
  */
 export declare class SpinalServiceTimeseries {
     private timeSeriesDictionnary;
-    private maxDayAppliers;
+    private configAppliers;
     /**
      *Creates an instance of SpinalServiceTimeseries.
      * @memberof SpinalServiceTimeseries
@@ -41,9 +41,9 @@ export declare class SpinalServiceTimeseries {
      */
     hasTimeSeries(endpointNodeId: EndpointId): Promise<boolean>;
     /**
-     * Also sets the time series `maxDay` from the endpoint attribute
-     * "timeSeries maxDay" on each call (see getMaxDayApplier), whoever loaded the
-     * time series first.
+     * Also sets the time series `maxDay` and decimals from the endpoint attributes
+     * "timeSeries maxDay" and "timeSeries decimals" on each call (see
+     * getConfigApplier), whoever loaded the time series first.
      * @param {EndpointId} endpointNodeId
      * @param {SpinalTimeSeriesValueType} [valueType='number'] the type of a series created, on a hub that keeps the
      * series (timeseries-native): elsewhere a new series holds numbers. A series that exists keeps its type.
@@ -56,22 +56,30 @@ export declare class SpinalServiceTimeseries {
     private keep;
     /**
      * Reads the config from the endpoint attributes of the category "default".
-     * A missing attribute is created with its default value. A value present but
-     * invalid is left untouched, reported and returned as undefined: a new time
-     * series then gets the default, an existing one keeps its own value.
+     * A missing attribute is created with its default value (maxDay: the one of
+     * an existing series, seriesMaxDay). A value present but invalid is left
+     * untouched, reported and returned as undefined: a new time series then gets
+     * the default, an existing one keeps its own value.
      * @private
      * @param {EndpointId} endpointNodeId
+     * @param {number} [seriesMaxDay] the maxDay of the series of the endpoint, if it has one
      * @return {*}  {Promise<Partial<TimeSeriesEndpointCfg>>}
      * @memberof SpinalServiceTimeseries
      */
     private getConfigFormEndpoint;
     /**
-     * The function that sets `timeSeries.maxDay` from the endpoint attribute
-     * "timeSeries maxDay" (a string), which is the source of truth. It looks the
-     * attribute up by label on each call, so it follows a value edited or
-     * replaced, and an attribute deleted then created again. A value that is not
-     * an integer is ignored and the current one kept (`Number('')` is 0, and a
-     * `maxDay` of 0 clears the archive); it is reported once, not on each call.
+     * The function that sets, from the endpoint attributes (the source of truth):
+     * - `timeSeries.maxDay` from "timeSeries maxDay" (a string). A value that is
+     *   not an integer is ignored and the current one kept (`Number('')` is 0,
+     *   and a `maxDay` of 0 clears the archive).
+     * - the decimals the numbers written next keep from "timeSeries decimals":
+     *   `0` to `9`, or `none` (as they come). A missing attribute gives
+     *   SpinalTimeSeriesConfig.DECIMALS (2), and is not created; an invalid one is
+     *   ignored (the decimals of before, or the default the first time). On a hub
+     *   naming timeseries-decimals the series kept by the hub gets them too.
+     * It looks the attributes up by label on each call, so it follows a value
+     * edited or replaced, and an attribute deleted then created again. An invalid
+     * value is reported once, not on each call.
      *
      * Created once per endpoint. `maxDay` itself is not watched: it may differ
      * from the attribute until the next call, which is fine as the purge only
@@ -83,8 +91,8 @@ export declare class SpinalServiceTimeseries {
      * category cannot be read (the next call tries again). Never rejects.
      * @memberof SpinalServiceTimeseries
      */
-    private getMaxDayApplier;
-    private createMaxDayApplier;
+    private getConfigApplier;
+    private createConfigApplier;
     /**
      * @param {SpinalTimeSeries} timeseries
      * @return {Promise<SpinalDateValue>}

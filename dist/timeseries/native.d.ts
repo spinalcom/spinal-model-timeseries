@@ -30,7 +30,19 @@ export interface NativeStore {
     }[]>;
     durations?(start: number | string | Date, end: number | string | Date): Promise<SpinalDateDuration<any>[]>;
     setMaxDay(maxDay: number): void;
+    /** the decimals the hub rounds to (spinal-core-connectorjs with timeseries-decimals; none before) */
+    decimals?: number;
+    setDecimals?(decimals: number): void;
 }
+/**
+ * value rounded to decimals as the hub does (SpinalHub TimeSeries::round_to): half away from zero; -1, NaN, the
+ * infinities and numbers too large to have decimals as they are; never -0
+ */
+export declare function roundTo(value: number, decimals: number): number;
+/** the decimals the numbers written to the series keep from now on; given to its store on a hub that rounds */
+export declare function setSeriesDecimals(timeSeries: object, decimals: number): void;
+/** a number written to the series, rounded to its decimals (other values, or a series with none set: as they are) */
+export declare function roundForSeries<T>(timeSeries: object, value: T): T;
 /**
  * The store of a series kept by the hub, undefined for a series of days (1.x). Throws when the series has a store
  * this connector cannot use (spinal-core-connectorjs before 2.7).

@@ -65,6 +65,48 @@ export interface NativeStore {
   days(start?: number | string | Date, end?: number | string | Date): Promise<{ day: number; count: number }[]>;
   durations?(start: number | string | Date, end: number | string | Date): Promise<SpinalDateDuration<any>[]>;
   setMaxDay(maxDay: number): void;
+  /** the decimals the hub rounds to (spinal-core-connectorjs with timeseries-decimals; none before) */
+  decimals?: number;
+  setDecimals?(decimals: number): void;
+}
+
+const SCALE = [1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9];
+
+/**
+ * value rounded to decimals as the hub does (SpinalHub TimeSeries::round_to): half away from zero; -1, NaN, the
+ * infinities and numbers too large to have decimals as they are; never -0
+ */
+export function roundTo(value: number, decimals: number): number {
+  if (decimals < 0 || !Number.isFinite(value)) return value;
+  const p = SCALE[Math.min(decimals, SCALE.length - 1)];
+  const scaled = value * p;
+  if (!(Math.abs(scaled) < 4503599627370496)) return value;
+  const r = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / p;
+  return r === 0 ? 0 : r;
+}
+
+/** the decimals of each series, set from the endpoint before each write (not a field of the model: not shared) */
+const decimalsOfSeries = new WeakMap<object, number>();
+
+/** the decimals the numbers written to the series keep from now on; given to its store on a hub that rounds */
+export function setSeriesDecimals(timeSeries: object, decimals: number): void {
+  decimalsOfSeries.set(timeSeries, decimals);
+  const store = storeOf(timeSeries);
+  if (store) syncDecimals(store, decimals);
+}
+
+/** a number written to the series, rounded to its decimals (other values, or a series with none set: as they are) */
+export function roundForSeries<T>(timeSeries: object, value: T): T {
+  const decimals = decimalsOfSeries.get(timeSeries);
+  if (decimals === undefined || typeof value !== 'number') return value;
+  return <T>(<unknown>roundTo(value, decimals));
+}
+
+/** the store rounds too (and keeps the setting for a compressed storage), on a hub naming timeseries-decimals */
+function syncDecimals(store: NativeStore, decimals: number): void {
+  if (typeof store.setDecimals !== 'function' || store.decimals === decimals) return;
+  const hasDecimals = (<{ hasDecimals?: () => boolean }>(<unknown>store.constructor)).hasDecimals;
+  if (typeof hasDecimals === 'function' && hasDecimals()) store.setDecimals(decimals);
 }
 
 function connectorTimeSeries(): (new (maxDay?: number, kind?: SpinalTimeSeriesValueType) => NativeStore) | undefined {
@@ -172,7 +214,7 @@ export function syncMaxDay(timeSeries: any, store: NativeStore): number {
  */
 export async function nativeAdd(timeSeries: any, store: NativeStore, value: unknown, date: number): Promise<void> {
   if (syncMaxDay(timeSeries, store) === 0) return; // 1.x keeps nothing either
-  void store.insert(valueAs(value, store.kind ?? 'number'), date);
+  void store.insert(roundForSeries(timeSeries, valueAs(value, store.kind ?? 'number')), date);
 }
 
 export async function* nativeIntervalGen(

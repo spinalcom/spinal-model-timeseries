@@ -44,6 +44,7 @@ import {
   hubCreatesNative,
   hubHasTypes,
   nativeAdd,
+  roundForSeries,
   nativeCurrent,
   nativeDay,
   nativeDays,
@@ -250,7 +251,7 @@ export class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> extends 
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
       const day = await this.getDayArchive(time);
-      day.push(<number>valueAs(value, 'number'), time);
+      day.push(roundForSeries(this, <number>valueAs(value, 'number')), time);
     }
     archive.purgeArchive(this.maxDay.get());
   }
@@ -274,7 +275,7 @@ export class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> extends 
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
       currentDay = await archive.getOrCreateArchiveAtDate(date);
-      currentDay.insert(<number>valueAs(value, 'number'), date);
+      currentDay.insert(roundForSeries(this, <number>valueAs(value, 'number')), date);
     }
     archive.purgeArchive(this.maxDay.get());
   }
