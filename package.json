@@ -7,7 +7,7 @@
     "build": "rm -rf dist && tsc",
     "dev": "rm -rf dist && tsc --watch & nodemon dist",
     "test": "rm -rf dist && tsc && nyc mocha --require ts-node/register test/**/*.ts --no-experimental-strip-types",
-    "docs": "typedoc --readme README.md src"
+    "docs": "typedoc --plugin typedoc-plugin-rename-defaults --readme README.md src"
   },
   "repository": {
     "type": "git",
@@ -17,22 +17,25 @@
   "author": "",
   "license": "SPINALCOM",
   "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=24"
+  },
   "bugs": {
     "url": "https://github.com/spinalcom/spinal-model-timeseries/issues"
   },
   "homepage": "https://github.com/spinalcom/spinal-model-timeseries#readme",
   "devDependencies": {
-    "@types/mocha": "^10.0.0",
-    "@types/node": "^18.11.9",
-    "lodash": "^4.17.21",
-    "mocha": "^10.1.0",
-    "nodemon": "^2.0.20",
-    "nyc": "^15.1.0",
-    "timekeeper": "^2.2.0",
-    "ts-node": "^10.9.1",
-    "typedoc": "^0.23.21",
-    "typedoc-plugin-rename-defaults": "^0.6.4",
-    "typescript": "^4.9.3"
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^24.19.4",
+    "lodash": "^4.18.1",
+    "mocha": "^12.0.3",
+    "nodemon": "^3.1.14",
+    "nyc": "^18.0.0",
+    "timekeeper": "^2.3.1",
+    "ts-node": "^10.9.2",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-rename-defaults": "^0.7.3",
+    "typescript": "~6.0.3"
   },
   "nyc": {
     "extension": [
@@ -47,5 +50,17 @@
     "spinal-env-viewer-graph-service": "Spinal-Graph-Service",
     "spinal-env-viewer-plugin-documentation-service": "spinal-env-viewer-plugin-documentation-service",
     "spinal-core-connectorjs": "spinal-core-connectorjs"
+  },
+  "overrides": {
+    "glob": "^14.0.9",
+    "mocha": {
+      "minimatch": "^11.0.12"
+    },
+    "nodemon": {
+      "minimatch": "^11.0.12"
+    },
+    "test-exclude": {
+      "minimatch": "^11.0.12"
+    }
   }
 }

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.loadPtr = void 0;
+exports.loadPtr = loadPtr;
 /*
  * Copyright 2021 SpinalCom - www.spinalcom.com
  *
@@ -55,5 +55,4 @@ function loadPtr(loadPtrDictionary, ptr) {
     });
     return res;
 }
-exports.loadPtr = loadPtr;
 //# sourceMappingURL=loadPtr.js.map

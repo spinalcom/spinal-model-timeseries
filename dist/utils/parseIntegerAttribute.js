@@ -23,7 +23,7 @@
  * <http://resources.spinalcom.com/licenses.pdf>.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.parseIntegerAttribute = void 0;
+exports.parseIntegerAttribute = parseIntegerAttribute;
 /**
  * Strict conversion of an attribute value (attributes store strings) to an integer.
  *
@@ -43,5 +43,4 @@ function parseIntegerAttribute(raw) {
     const value = raw.trim();
     return /^[-+]?\d+$/.test(value) ? Number(value) : undefined;
 }
-exports.parseIntegerAttribute = parseIntegerAttribute;
 //# sourceMappingURL=parseIntegerAttribute.js.map

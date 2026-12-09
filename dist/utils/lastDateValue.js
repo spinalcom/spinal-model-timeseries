@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.lastDateValue = void 0;
+exports.lastDateValue = lastDateValue;
 /**
  * The last value of a day, dated at or before atOrBefore when it is given.
  * The empty slots (date 0, value 0) are skipped. undefined if there is none.
@@ -18,5 +18,4 @@ function lastDateValue(day, atOrBefore) {
     }
     return undefined;
 }
-exports.lastDateValue = lastDateValue;
 //# sourceMappingURL=lastDateValue.js.map

@@ -1,32 +1,4 @@
 "use strict";
-var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
-    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
-    return new (P || (P = Promise))(function (resolve, reject) {
-        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
-        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
-        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
-        step((generator = generator.apply(thisArg, _arguments || [])).next());
-    });
-};
-var __await = (this && this.__await) || function (v) { return this instanceof __await ? (this.v = v, this) : new __await(v); }
-var __asyncValues = (this && this.__asyncValues) || function (o) {
-    if (!Symbol.asyncIterator) throw new TypeError("Symbol.asyncIterator is not defined.");
-    var m = o[Symbol.asyncIterator], i;
-    return m ? m.call(o) : (o = typeof __values === "function" ? __values(o) : o[Symbol.iterator](), i = {}, verb("next"), verb("throw"), verb("return"), i[Symbol.asyncIterator] = function () { return this; }, i);
-    function verb(n) { i[n] = o[n] && function (v) { return new Promise(function (resolve, reject) { v = o[n](v), settle(resolve, reject, v.done, v.value); }); }; }
-    function settle(resolve, reject, d, v) { Promise.resolve(v).then(function(v) { resolve({ value: v, done: d }); }, reject); }
-};
-var __asyncGenerator = (this && this.__asyncGenerator) || function (thisArg, _arguments, generator) {
-    if (!Symbol.asyncIterator) throw new TypeError("Symbol.asyncIterator is not defined.");
-    var g = generator.apply(thisArg, _arguments || []), i, q = [];
-    return i = {}, verb("next"), verb("throw"), verb("return"), i[Symbol.asyncIterator] = function () { return this; }, i;
-    function verb(n) { if (g[n]) i[n] = function (v) { return new Promise(function (a, b) { q.push([n, v, a, b]) > 1 || resume(n, v); }); }; }
-    function resume(n, v) { try { step(g[n](v)); } catch (e) { settle(q[0][3], e); } }
-    function step(r) { r.value instanceof __await ? Promise.resolve(r.value.v).then(fulfill, reject) : settle(q[0][2], r); }
-    function fulfill(value) { resume("next", value); }
-    function reject(value) { resume("throw", value); }
-    function settle(f, v) { if (f(v), q.shift(), q.length) resume(q[0][0], q[0][1]); }
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SpinalTimeSeriesArchive = void 0;
 /*
@@ -173,49 +145,29 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
      * @returns {AsyncIterableIterator<SpinalDateValue>}
      * @memberof SpinalTimeSeriesArchive
      */
-    getFromIntervalTimeGen(start = 0, end = Date.now(), includeLastBeforeStart = false) {
-        return __asyncGenerator(this, arguments, function* getFromIntervalTimeGen_1() {
-            var _a, e_1, _b, _c;
-            if (!this.isAligned())
-                yield __await(this.realign());
-            const interval = this.intervalOf(start, end);
-            if (includeLastBeforeStart) {
-                const lastTs = yield __await(this.getLastTimeSeriesAtDate(interval.startEpoch));
-                if (lastTs && lastTs.date < interval.startEpoch) { // only yield if before start date because if equal it will be yielded in the main loop
-                    yield yield __await(lastTs);
-                }
+    async *getFromIntervalTimeGen(start = 0, end = Date.now(), includeLastBeforeStart = false) {
+        if (!this.isAligned())
+            await this.realign();
+        const interval = this.intervalOf(start, end);
+        if (includeLastBeforeStart) {
+            const lastTs = await this.getLastTimeSeriesAtDate(interval.startEpoch);
+            if (lastTs && lastTs.date < interval.startEpoch) { // only yield if before start date because if equal it will be yielded in the main loop
+                yield lastTs;
             }
-            try {
-                try {
-                    for (var _d = true, _e = __asyncValues(this.valuesByDay(interval)), _f; _f = yield __await(_e.next()), _a = _f.done, !_a;) {
-                        _c = _f.value;
-                        _d = false;
-                        try {
-                            const values = _c;
-                            for (const value of values)
-                                yield yield __await(value);
-                        }
-                        finally {
-                            _d = true;
-                        }
-                    }
-                }
-                catch (e_1_1) { e_1 = { error: e_1_1 }; }
-                finally {
-                    try {
-                        if (!_d && !_a && (_b = _e.return)) yield __await(_b.call(_e));
-                    }
-                    finally { if (e_1) throw e_1.error; }
-                }
+        }
+        try {
+            for await (const values of this.valuesByDay(interval)) {
+                for (const value of values)
+                    yield value;
             }
-            catch (error) {
-                // the values already given cannot be taken back : this read fails, the
-                // next ones read the rebuilt archive
-                if (error instanceof MisalignedError)
-                    yield __await(this.realign());
-                throw error;
-            }
-        });
+        }
+        catch (error) {
+            // the values already given cannot be taken back : this read fails, the
+            // next ones read the rebuilt archive
+            if (error instanceof MisalignedError)
+                await this.realign();
+            throw error;
+        }
     }
     /**
      * The interval asked, checked, and the days that may hold it, in the order
@@ -255,71 +207,67 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
      * is read : SpinalTimeSeriesArchive.loadAhead days at once, not one round
      * trip to the hub per day, nor one answer big enough to block the program.
      */
-    valuesByDay(interval) {
-        return __asyncGenerator(this, arguments, function* valuesByDay_1() {
-            const { days } = interval;
-            // the days after the first one past the interval are only read if it is
-            // empty : they load when needed, not ahead
-            const firstAfter = days.findIndex((day) => day.date > interval.endEpoch);
-            const aheadLimit = firstAfter < 0 ? days.length : firstAfter + 1;
-            const ahead = [];
-            let next = 0;
-            for (let i = 0; i < days.length; i += 1) {
-                while (next < days.length &&
-                    (next === i ||
-                        (next < aheadLimit && next - i < SpinalTimeSeriesArchive.loadAhead))) {
-                    ahead.push(this.loadDay(days[next].date, days[next].ptr));
-                    next += 1;
-                }
-                const archive = yield __await(ahead.shift());
-                const values = [];
-                const goOn = readDay(archive, days[i].date, interval, values);
-                if (values.length > 0)
-                    yield yield __await(values);
-                if (!goOn)
-                    return yield __await(void 0);
+    async *valuesByDay(interval) {
+        const { days } = interval;
+        // the days after the first one past the interval are only read if it is
+        // empty : they load when needed, not ahead
+        const firstAfter = days.findIndex((day) => day.date > interval.endEpoch);
+        const aheadLimit = firstAfter < 0 ? days.length : firstAfter + 1;
+        const ahead = [];
+        let next = 0;
+        for (let i = 0; i < days.length; i += 1) {
+            while (next < days.length &&
+                (next === i ||
+                    (next < aheadLimit && next - i < SpinalTimeSeriesArchive.loadAhead))) {
+                ahead.push(this.loadDay(days[next].date, days[next].ptr));
+                next += 1;
             }
-        });
+            const archive = await ahead.shift();
+            const values = [];
+            const goOn = readDay(archive, days[i].date, interval, values);
+            if (values.length > 0)
+                yield values;
+            if (!goOn)
+                return;
+        }
     }
     /**
      * This function is used to get the last timeseries at a specific date.
      * It will fetch the last timeseries before or at the given date.
      * @param date
      */
-    getLastTimeSeriesAtDate(date) {
+    async getLastTimeSeriesAtDate(date) {
         var _a;
-        return __awaiter(this, void 0, void 0, function* () {
-            const normalizedDate = SpinalTimeSeriesArchive.normalizeDate(date);
-            if (isNaN(normalizedDate)) {
-                throw `the value [${date}] is not a valid date`;
-            }
-            if (!this.isAligned())
-                yield this.realign();
-            let validArchiveDate = null;
-            let idx;
-            for (idx = 0; idx < this.lstDate.length; idx += 1) {
-                const element = this.lstDate[idx].get();
-                if (element > normalizedDate)
-                    break; // Skip until correct day.
-                validArchiveDate = element;
-            }
-            if (validArchiveDate === null)
-                return null;
-            const archive = yield this.getArchiveAtDate(validArchiveDate);
-            const startEpoch = typeof date === 'number' || typeof date === 'string'
-                ? new Date(date).getTime()
-                : date.getTime();
-            const last = (0, lastDateValue_1.lastDateValue)(archive, startEpoch);
-            if (last !== undefined)
-                return last;
-            // if no data found in the current archive, return last data from previous archive
-            idx -= 2; // move to previous archive
-            if (idx < 0)
-                return null; // no previous archive
-            const previousArchiveDate = this.lstDate[idx].get();
-            const previousArchive = yield this.getArchiveAtDate(previousArchiveDate);
-            return (_a = (0, lastDateValue_1.lastDateValue)(previousArchive)) !== null && _a !== void 0 ? _a : null;
-        });
+        const normalizedDate = SpinalTimeSeriesArchive.normalizeDate(date);
+        if (isNaN(normalizedDate)) {
+            throw `the value [${date}] is not a valid date`;
+        }
+        if (!this.isAligned())
+            await this.realign();
+        let validArchiveDate = null;
+        let idx;
+        for (idx = 0; idx < this.lstDate.length; idx += 1) {
+            const element = this.lstDate[idx].get();
+            if (element > normalizedDate)
+                break; // Skip until correct day.
+            validArchiveDate = element;
+        }
+        if (validArchiveDate === null)
+            return null;
+        const archive = await this.getArchiveAtDate(validArchiveDate);
+        const startEpoch = typeof date === 'number' || typeof date === 'string'
+            ? new Date(date).getTime()
+            : date.getTime();
+        const last = (0, lastDateValue_1.lastDateValue)(archive, startEpoch);
+        if (last !== undefined)
+            return last;
+        // if no data found in the current archive, return last data from previous archive
+        idx -= 2; // move to previous archive
+        if (idx < 0)
+            return null; // no previous archive
+        const previousArchiveDate = this.lstDate[idx].get();
+        const previousArchive = await this.getArchiveAtDate(previousArchiveDate);
+        return (_a = (0, lastDateValue_1.lastDateValue)(previousArchive)) !== null && _a !== void 0 ? _a : null;
     }
     /**
      * getFromIntervalTimeGen is prefered.
@@ -329,56 +277,34 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
      * @returns {Promise<SpinalDateValue[]>}
      * @memberof SpinalTimeSeriesArchive
      */
-    getFromIntervalTime(start, end = Date.now(), includeLastBeforeStart = false) {
-        return __awaiter(this, void 0, void 0, function* () {
-            if (!this.isAligned())
-                yield this.realign();
-            try {
-                return yield this.readInterval(start, end, includeLastBeforeStart);
-            }
-            catch (error) {
-                if (!(error instanceof MisalignedError))
-                    throw error;
-                // a day was not the one its date said : rebuilt, then read again
-                yield this.realign();
-                return this.readInterval(start, end, includeLastBeforeStart);
-            }
-        });
+    async getFromIntervalTime(start, end = Date.now(), includeLastBeforeStart = false) {
+        if (!this.isAligned())
+            await this.realign();
+        try {
+            return await this.readInterval(start, end, includeLastBeforeStart);
+        }
+        catch (error) {
+            if (!(error instanceof MisalignedError))
+                throw error;
+            // a day was not the one its date said : rebuilt, then read again
+            await this.realign();
+            return this.readInterval(start, end, includeLastBeforeStart);
+        }
     }
-    readInterval(start, end, includeLastBeforeStart) {
-        var _a, e_2, _b, _c;
-        return __awaiter(this, void 0, void 0, function* () {
-            const interval = this.intervalOf(start, end);
-            const result = [];
-            if (includeLastBeforeStart) {
-                const lastTs = yield this.getLastTimeSeriesAtDate(interval.startEpoch);
-                if (lastTs && lastTs.date < interval.startEpoch)
-                    result.push(lastTs);
-            }
-            try {
-                // a day at a time, not a value at a time through the generator
-                for (var _d = true, _e = __asyncValues(this.valuesByDay(interval)), _f; _f = yield _e.next(), _a = _f.done, !_a;) {
-                    _c = _f.value;
-                    _d = false;
-                    try {
-                        const values = _c;
-                        for (const value of values)
-                            result.push(value);
-                    }
-                    finally {
-                        _d = true;
-                    }
-                }
-            }
-            catch (e_2_1) { e_2 = { error: e_2_1 }; }
-            finally {
-                try {
-                    if (!_d && !_a && (_b = _e.return)) yield _b.call(_e);
-                }
-                finally { if (e_2) throw e_2.error; }
-            }
-            return result;
-        });
+    async readInterval(start, end, includeLastBeforeStart) {
+        const interval = this.intervalOf(start, end);
+        const result = [];
+        if (includeLastBeforeStart) {
+            const lastTs = await this.getLastTimeSeriesAtDate(interval.startEpoch);
+            if (lastTs && lastTs.date < interval.startEpoch)
+                result.push(lastTs);
+        }
+        // a day at a time, not a value at a time through the generator
+        for await (const values of this.valuesByDay(interval)) {
+            for (const value of values)
+                result.push(value);
+        }
+        return result;
     }
     /**
      * @param {(number | string | Date)} date
@@ -472,35 +398,33 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
         }
         return this.realigning;
     }
-    rebuildDates() {
-        return __awaiter(this, void 0, void 0, function* () {
-            for (let attempt = 0; attempt < 3; attempt += 1) {
-                const ptrs = [];
-                for (let idx = 0; idx < this.lstItem.length; idx += 1)
-                    ptrs.push(this.lstItem[idx]);
-                // a few archives at a time, not every day in one answer of the hub
-                const dates = [];
-                for (let idx = 0; idx < ptrs.length; idx += SpinalTimeSeriesArchive.loadAhead) {
-                    const chunk = ptrs.slice(idx, idx + SpinalTimeSeriesArchive.loadAhead);
-                    dates.push(...(yield Promise.all(chunk.map(dayOfPtr))));
-                }
-                // the list changed while the archives loaded (the hub, another program)
-                if (ptrs.length !== this.lstItem.length || ptrs.some((ptr, idx) => this.lstItem[idx] !== ptr)) {
-                    continue;
-                }
-                const before = this.lstDate.length;
-                this.lstDate.set(dates);
-                // found through the misaligned lists
-                this.itemLoadedDictionary.clear();
-                // the empty pointers have a NaN date
-                const dropped = dates.filter((date) => isNaN(date)).length;
-                this.cleanUpNaNDates();
-                console.warn(`[spinal-model-timeseries] timeseries archive ${this._server_id}: ${before} dates for ${ptrs.length} days, the dates were rebuilt from the days` +
-                    (dropped > 0 ? `, ${dropped} empty pointers removed` : ''));
-                return;
+    async rebuildDates() {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const ptrs = [];
+            for (let idx = 0; idx < this.lstItem.length; idx += 1)
+                ptrs.push(this.lstItem[idx]);
+            // a few archives at a time, not every day in one answer of the hub
+            const dates = [];
+            for (let idx = 0; idx < ptrs.length; idx += SpinalTimeSeriesArchive.loadAhead) {
+                const chunk = ptrs.slice(idx, idx + SpinalTimeSeriesArchive.loadAhead);
+                dates.push(...(await Promise.all(chunk.map(dayOfPtr))));
             }
-            throw new Error('the archive kept changing while its dates were rebuilt');
-        });
+            // the list changed while the archives loaded (the hub, another program)
+            if (ptrs.length !== this.lstItem.length || ptrs.some((ptr, idx) => this.lstItem[idx] !== ptr)) {
+                continue;
+            }
+            const before = this.lstDate.length;
+            this.lstDate.set(dates);
+            // found through the misaligned lists
+            this.itemLoadedDictionary.clear();
+            // the empty pointers have a NaN date
+            const dropped = dates.filter((date) => isNaN(date)).length;
+            this.cleanUpNaNDates();
+            console.warn(`[spinal-model-timeseries] timeseries archive ${this._server_id}: ${before} dates for ${ptrs.length} days, the dates were rebuilt from the days` +
+                (dropped > 0 ? `, ${dropped} empty pointers removed` : ''));
+            return;
+        }
+        throw new Error('the archive kept changing while its dates were rebuilt');
     }
     /** keeps a day loading, forgets it if the load fails : the next call tries again */
     keepLoaded(date, promise) {
@@ -583,29 +507,27 @@ function isDayOf(day, date) {
     return dateDay.get() === date;
 }
 /** the day an archive holds, NaN for an empty pointer */
-function dayOfPtr(ptr) {
-    return __awaiter(this, void 0, void 0, function* () {
-        if (!ptr || (ptr.data.model === undefined && !ptr.data.value))
-            return NaN;
-        const day = yield new Promise((resolve, reject) => {
-            if (ptr.data.model !== undefined)
-                resolve(ptr.data.model);
-            else
-                ptr.load((element, error) => {
-                    // maybe the hub that does not answer : nothing is changed, tried again on the next call
-                    if (element && !error)
-                        resolve(element);
-                    else
-                        reject(new Error(`the timeseries day archive ${ptr.data.value} could not be loaded`));
-                });
-        });
-        const dateDay = day.dateDay;
-        if (dateDay === undefined || typeof dateDay.get !== 'function') {
-            // no way to tell its day : nothing is changed
-            throw new Error(`the timeseries day archive ${day._server_id} does not say which day it holds`);
-        }
-        return dateDay.get();
+async function dayOfPtr(ptr) {
+    if (!ptr || (ptr.data.model === undefined && !ptr.data.value))
+        return NaN;
+    const day = await new Promise((resolve, reject) => {
+        if (ptr.data.model !== undefined)
+            resolve(ptr.data.model);
+        else
+            ptr.load((element, error) => {
+                // maybe the hub that does not answer : nothing is changed, tried again on the next call
+                if (element && !error)
+                    resolve(element);
+                else
+                    reject(new Error(`the timeseries day archive ${ptr.data.value} could not be loaded`));
+            });
     });
+    const dateDay = day.dateDay;
+    if (dateDay === undefined || typeof dateDay.get !== 'function') {
+        // no way to tell its day : nothing is changed
+        throw new Error(`the timeseries day archive ${day._server_id} does not say which day it holds`);
+    }
+    return dateDay.get();
 }
 /**
  * Pushes the values of a day that are in the interval, the way the reading

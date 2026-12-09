@@ -1,13 +1,4 @@
 "use strict";
-var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
-    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
-    return new (P || (P = Promise))(function (resolve, reject) {
-        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
-        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
-        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
-        step((generator = generator.apply(thisArg, _arguments || [])).next());
-    });
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SpinalTimeSeries = void 0;
 /*
@@ -84,11 +75,9 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalTimeSeries
      */
-    getFromIntervalTimeGen(start = 0, end = Date.now(), includeLastBeforeStart = false) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            return archive.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
-        });
+    async getFromIntervalTimeGen(start = 0, end = Date.now(), includeLastBeforeStart = false) {
+        const archive = await this.getArchive();
+        return archive.getFromIntervalTimeGen(start, end, includeLastBeforeStart);
     }
     /**
      * @param {(number|string|Date)} [start=0]
@@ -97,38 +86,32 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @returns {Promise<SpinalDateValue[]>}
      * @memberof SpinalTimeSeries
      */
-    getFromIntervalTime(start = 0, end = Date.now(), includeLastBeforeStart = false) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            return archive.getFromIntervalTime(start, end, includeLastBeforeStart);
-        });
+    async getFromIntervalTime(start = 0, end = Date.now(), includeLastBeforeStart = false) {
+        const archive = await this.getArchive();
+        return archive.getFromIntervalTime(start, end, includeLastBeforeStart);
     }
     /**
      * @returns {Promise<SpinalDateValue>}
      * @memberof SpinalTimeSeries
      */
-    getCurrent() {
-        return __awaiter(this, void 0, void 0, function* () {
-            if (this.maxDay.get() === 0) {
-                return Promise.resolve({
-                    date: NaN,
-                    value: NaN,
-                });
-            }
-            const currentDay = yield this.getCurrentDay();
-            return (0, lastDateValue_1.lastDateValue)(currentDay);
-        });
+    async getCurrent() {
+        if (this.maxDay.get() === 0) {
+            return Promise.resolve({
+                date: NaN,
+                value: NaN,
+            });
+        }
+        const currentDay = await this.getCurrentDay();
+        return (0, lastDateValue_1.lastDateValue)(currentDay);
     }
-    setConfig(initialBlockSize, maxDay) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            archive.initialBlockSize.set(initialBlockSize);
-            if (typeof this.maxDay === 'undefined') {
-                this.add_attr('maxDay', maxDay);
-            }
-            else
-                this.maxDay.set(maxDay);
-        });
+    async setConfig(initialBlockSize, maxDay) {
+        const archive = await this.getArchive();
+        archive.initialBlockSize.set(initialBlockSize);
+        if (typeof this.maxDay === 'undefined') {
+            this.add_attr('maxDay', maxDay);
+        }
+        else
+            this.maxDay.set(maxDay);
     }
     /**
      * Adds a value at the end of the timeseries.
@@ -141,45 +124,39 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @return {*}  {Promise<void>}
      * @memberof SpinalTimeSeries
      */
-    push(value, date = Date.now()) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const time = new Date(date).getTime();
-            if (isNaN(time))
-                throw new Error(`the value [${date}] is not a valid date`);
-            const archive = yield this.getArchive();
-            if (this.maxDay.get() !== 0) {
-                const day = yield this.getDayArchive(time);
-                day.push(value, time);
-            }
-            archive.purgeArchive(this.maxDay.get());
-        });
+    async push(value, date = Date.now()) {
+        const time = new Date(date).getTime();
+        if (isNaN(time))
+            throw new Error(`the value [${date}] is not a valid date`);
+        const archive = await this.getArchive();
+        if (this.maxDay.get() !== 0) {
+            const day = await this.getDayArchive(time);
+            day.push(value, time);
+        }
+        archive.purgeArchive(this.maxDay.get());
     }
     /**
      * @param {number} value
      * @returns {Promise<void>}
      * @memberof SpinalTimeSeries
      */
-    insert(value, date) {
-        return __awaiter(this, void 0, void 0, function* () {
-            let currentDay;
-            const archive = yield this.getArchive();
-            if (this.maxDay.get() !== 0) {
-                currentDay = yield archive.getOrCreateArchiveAtDate(date);
-                currentDay.insert(value, date);
-            }
-            archive.purgeArchive(this.maxDay.get());
-        });
+    async insert(value, date) {
+        let currentDay;
+        const archive = await this.getArchive();
+        if (this.maxDay.get() !== 0) {
+            currentDay = await archive.getOrCreateArchiveAtDate(date);
+            currentDay.insert(value, date);
+        }
+        archive.purgeArchive(this.maxDay.get());
     }
     /**
      * @param {(number | string | Date)} date
      * @returns {Promise<SpinalTimeSeriesArchiveDay>}
      * @memberof SpinalTimeSeries
      */
-    getDataOfDay(date) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            return archive.getArchiveAtDate(date);
-        });
+    async getDataOfDay(date) {
+        const archive = await this.getArchive();
+        return archive.getArchiveAtDate(date);
     }
     /**
      * @returns {Promise<SpinalTimeSeriesArchive>}
@@ -227,13 +204,11 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalTimeSeries
      */
-    getDataFromYesterday() {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            const end = new Date().setUTCHours(0, 0, 0, -1);
-            const start = new Date(end).setUTCHours(0, 0, 0, 0);
-            return archive.getFromIntervalTimeGen(start, end);
-        });
+    async getDataFromYesterday() {
+        const archive = await this.getArchive();
+        const end = new Date().setUTCHours(0, 0, 0, -1);
+        const start = new Date(end).setUTCHours(0, 0, 0, 0);
+        return archive.getFromIntervalTimeGen(start, end);
     }
     /**
      * @alias getDataFromLastDays(1)
@@ -248,28 +223,24 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalTimeSeries
      */
-    getDataFromLastHours(numberOfHours = 1) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            const end = Date.now();
-            const start = new Date();
-            start.setUTCHours(start.getUTCHours() - numberOfHours);
-            return archive.getFromIntervalTimeGen(start, end);
-        });
+    async getDataFromLastHours(numberOfHours = 1) {
+        const archive = await this.getArchive();
+        const end = Date.now();
+        const start = new Date();
+        start.setUTCHours(start.getUTCHours() - numberOfHours);
+        return archive.getFromIntervalTimeGen(start, end);
     }
     /**
      * @param {number} [numberOfDays=1]
      * @returns {Promise<AsyncIterableIterator<SpinalDateValue>>}
      * @memberof SpinalTimeSeries
      */
-    getDataFromLastDays(numberOfDays = 1) {
-        return __awaiter(this, void 0, void 0, function* () {
-            const archive = yield this.getArchive();
-            const end = Date.now();
-            const start = new Date();
-            start.setDate(start.getDate() - numberOfDays);
-            return archive.getFromIntervalTimeGen(start, end);
-        });
+    async getDataFromLastDays(numberOfDays = 1) {
+        const archive = await this.getArchive();
+        const end = Date.now();
+        const start = new Date();
+        start.setDate(start.getDate() - numberOfDays);
+        return archive.getFromIntervalTimeGen(start, end);
     }
 }
 exports.SpinalTimeSeries = SpinalTimeSeries;
