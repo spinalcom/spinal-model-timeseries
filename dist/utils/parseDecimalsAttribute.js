@@ -23,7 +23,8 @@
  * <http://resources.spinalcom.com/licenses.pdf>.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.parseDecimalsAttribute = exports.MAX_DECIMALS = void 0;
+exports.MAX_DECIMALS = void 0;
+exports.parseDecimalsAttribute = parseDecimalsAttribute;
 const parseIntegerAttribute_1 = require("./parseIntegerAttribute");
 /** the decimals of an endpoint attribute "timeSeries decimals" keep at most (the hub's range) */
 exports.MAX_DECIMALS = 9;
@@ -39,5 +40,4 @@ function parseDecimalsAttribute(raw) {
         return undefined;
     return value;
 }
-exports.parseDecimalsAttribute = parseDecimalsAttribute;
 //# sourceMappingURL=parseDecimalsAttribute.js.map

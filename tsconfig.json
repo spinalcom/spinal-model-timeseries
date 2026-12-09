@@ -1,10 +1,14 @@
 {
   "compilerOptions": {
-    "target": "es2015",
-    "module": "commonjs",
+    "target": "es2019",
+    "module": "node20",
+    "moduleResolution": "nodenext",
+    "rootDir": "src",
     "outDir": "dist",
     "sourceMap": true,
-    "declaration": true
+    "declaration": true,
+    "strict": false,
+    "types": ["node", "mocha"]
   },
   "include": [
     "src/**/*.ts",
