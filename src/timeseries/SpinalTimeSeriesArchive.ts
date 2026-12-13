@@ -101,22 +101,28 @@ export class SpinalTimeSeriesArchive extends Model {
    * @memberof SpinalTimeSeriesArchive
    */
   public getOrCreateArchiveAtDate(
-    atDate: number | string | Date
+    atDate: number | string | Date,
+    maxDay?: number
   ): Promise<SpinalTimeSeriesArchiveDay> {
     const date = SpinalTimeSeriesArchive.normalizeDate(atDate);
     if (isNaN(date)) {
       throw `the value [${atDate}] is not a valid date`;
     }
-    return this.getOrCreateDay(date, true);
+    return this.getOrCreateDay(date, true, maxDay);
   }
 
+  /**
+   * @param {number} [maxDay] the days the series keeps : a new day takes the
+   * place of the oldest one leaving the archive, see takeLeavingDay
+   */
   private getOrCreateDay(
     date: number,
-    mayRealign: boolean
+    mayRealign: boolean,
+    maxDay?: number
   ): Promise<SpinalTimeSeriesArchiveDay> {
     if (!this.isAligned()) {
       return mayRealign
-        ? this.realign().then(() => this.getOrCreateDay(date, false))
+        ? this.realign().then(() => this.getOrCreateDay(date, false, maxDay))
         : Promise.reject(new MisalignedError(this));
     }
     this.cleanUpNaNDates();
@@ -133,28 +139,60 @@ export class SpinalTimeSeriesArchive extends Model {
           if (isDayOf(day, date)) return day;
           // the list said this archive is another day : rebuilt, then looked for again
           if (!mayRealign) throw new MisalignedError(this, date, day);
-          return this.realign().then(() => this.getOrCreateDay(date, false));
+          return this.realign().then(() => this.getOrCreateDay(date, false, maxDay));
         });
         return this.keepLoaded(date, promise);
       }
     }
-    const value = new SpinalTimeSeriesArchiveDay(this.initialBlockSize.get());
-    value.dateDay.set(date);
-    // search index
-    let index = 0;
-    for (let idx = 0; idx < this.lstDate.length; idx += 1) {
-      const element = this.lstDate[idx];
-      if (element > date) {
-        break;
-      }
-      index += 1;
+    if (!(maxDay > 0)) {
+      const prom = Promise.resolve(this.addDay(date, new SpinalTimeSeriesArchiveDay(this.initialBlockSize.get())));
+      this.itemLoadedDictionary.set(date, prom);
+      return prom;
     }
-
-    this.lstDate.insert(index, [date]);
-    this.lstItem.insert(index, [new Ptr(value)]);
-    const prom = Promise.resolve(value);
+    // the oldest day leaving the archive becomes this one (loaded first : set
+    // at once, so that a second write of the same day waits for it)
+    const prom = this.takeLeavingDay(date, maxDay)
+      .catch((): SpinalTimeSeriesArchiveDay => undefined)
+      .then((reused) => this.addDay(date, reused ?? new SpinalTimeSeriesArchiveDay(this.initialBlockSize.get())));
     this.itemLoadedDictionary.set(date, prom);
     return prom;
+  }
+
+  /** a day put in the archive at its place (the dates stay sorted) */
+  private addDay(date: number, value: SpinalTimeSeriesArchiveDay): SpinalTimeSeriesArchiveDay {
+    value.dateDay.set(date);
+    let index = 0;
+    for (let idx = 0; idx < this.lstDate.length; idx += 1) {
+      if (this.lstDate[idx].get() > date) break;
+      index += 1;
+    }
+    this.lstDate.insert(index, [date]);
+    this.lstItem.insert(index, [new Ptr(value)]);
+    return value;
+  }
+
+  /**
+   * The oldest day that the purge (maxDay) removes, taken out of the archive
+   * and emptied for the day of date (SpinalTimeSeriesArchiveDay.reuseFor) :
+   * the hub keeps its models instead of freeing them and creating the same
+   * number for the new day. undefined when none leaves (or date leaves too).
+   */
+  private async takeLeavingDay(date: number, maxDay: number): Promise<SpinalTimeSeriesArchiveDay | undefined> {
+    const minDateMS = Date.now() - maxDay * 86400000;
+    if (date <= minDateMS || !this.isAligned() || this.lstDate.length === 0) return undefined;
+    const oldDate = this.lstDate[0].get();
+    if (!(oldDate <= minDateMS)) return undefined;
+    const ptr = this.lstItem[0];
+    const day = await loadPtr(this.loadPtrDictionary, ptr);
+    // the lists may have changed while it loaded : only the same day at the same place
+    if (!this.isAligned() || this.lstDate.length === 0 || this.lstDate[0].get() !== oldDate || this.lstItem[0] !== ptr) return undefined;
+    if (!isDayOf(day, oldDate) || typeof day?.reuseFor !== 'function') return undefined;
+    this.lstDate.splice(0, 1);
+    this.lstItem.splice(0, 1);
+    this.itemLoadedDictionary.delete(oldDate);
+    const used = Math.min(day.length?.get() ?? 0, day.getActualBufferSize());
+    day.reuseFor(date, Math.max(this.initialBlockSize.get(), Math.ceil(used * 1.25)));
+    return day;
   }
 
   /**

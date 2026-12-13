@@ -56,6 +56,12 @@ export class SpinalTimeSeriesArchiveDay extends Model {
   private lstValue: Lst<Val>;
   public length: Val;
   public dateDay: Val;
+  /**
+   * the entries dated 0 were looked for since this day was loaded (not
+   * stored : once per process)
+   * @private
+   */
+  private zeroDatesChecked?: boolean;
 
   constructor(initialBlockSize: number = 50) {
     super();
@@ -75,6 +81,7 @@ export class SpinalTimeSeriesArchiveDay extends Model {
    */
   push(data: number, date: number = Date.now()): void {
     this.upgradeFromOldTimeSeries();
+    this.removeZeroDatesOnce();
     this.removeTrailingEmptyTimeseries();
     const length = this.length.get();
     // older than the last value stored (its push waited longer, for the hub) :
@@ -100,6 +107,7 @@ export class SpinalTimeSeriesArchiveDay extends Model {
     if (!(this.dateDay.get() <= targetDate && targetDate <= maxDate))  // if date is out of range we refuse to insert
       return false;
       
+    this.removeZeroDatesOnce();
     this.removeTrailingEmptyTimeseries(); // clean trailing empty timeseries before insert
     if (this.lstDate.length <= this.length.get()) this.addBufferSizeLength(); // resize if needed
 
@@ -225,6 +233,61 @@ export class SpinalTimeSeriesArchiveDay extends Model {
       this.lstDate.push(0);
       this.lstValue.push(0);
     }
+  }
+
+  /**
+   * Removes the entries dated 0 of the day (data lost by old hubs : a date 0
+   * in the middle of a day is never a measure), the values moved with their
+   * dates; the slots freed at the end are emptied (date 0, value 0).
+   * @returns {number} the number of entries removed
+   * @memberof SpinalTimeSeriesArchiveDay
+   */
+  public removeZeroDates(): number {
+    this.upgradeFromOldTimeSeries();
+    this.zeroDatesChecked = true;
+    const length = this.length.get();
+    let kept = 0;
+    for (let idx = 0; idx < length; idx++) {
+      const date = this.lstDate[idx].get();
+      if (date === 0) continue;
+      if (idx !== kept) this.setLstVal(kept, date, this.lstValue[idx].get());
+      kept++;
+    }
+    if (kept === length) return 0;
+    for (let idx = kept; idx < length; idx++) this.setLstVal(idx, 0, 0);
+    this.length.set(kept);
+    return length - kept;
+  }
+
+  /** removeZeroDates, the first time this day is written since it was loaded */
+  private removeZeroDatesOnce(): void {
+    if (this.zeroDatesChecked) return;
+    this.removeZeroDates();
+  }
+
+  /**
+   * Makes this day (one leaving the archive : older than maxDay) the day of
+   * another date, empty, instead of a new day : its slots are kept (emptied)
+   * and the hub creates no new models for them. Its buffer is cut down to
+   * maxSize when larger (a day of a burst of values does not stay that big).
+   * @param {number} dateDay the day it now holds (00:00 UTC)
+   * @param {number} maxSize the slots kept at most
+   * @memberof SpinalTimeSeriesArchiveDay
+   */
+  public reuseFor(dateDay: number, maxSize: number): void {
+    this.upgradeFromOldTimeSeries();
+    const length = Math.min(this.length.get(), this.lstDate.length);
+    if (this.lstDate.length > maxSize) {
+      this.lstDate.splice(maxSize, this.lstDate.length - maxSize);
+      this.lstValue.splice(maxSize, this.lstValue.length - maxSize);
+    }
+    // only the slots written : the others are already empty
+    for (let idx = 0; idx < Math.min(length, this.lstDate.length); idx++) {
+      if (this.lstDate[idx].get() !== 0 || this.lstValue[idx].get() !== 0) this.setLstVal(idx, 0, 0);
+    }
+    this.length.set(0);
+    this.dateDay.set(dateDay);
+    this.zeroDatesChecked = true;
   }
 
   private isEmptyTimeseries(index:number) {
