@@ -163,32 +163,49 @@ export class SpinalTimeSeriesArchiveDay extends Model {
   get(index?: number): SpinalDateValue | SpinalDateValueArray {
     if (typeof index === 'number') return this.at(index);
     const length = this.length.get();
-    // the empty slots (date 0) are left out
+    const dateDay = this.dateDay.get();
+    // the empty slots (date 0) are left out, and the dates before the day (a
+    // reused day keeps the old day's values past its length, see reuseFor)
     if (this.lstDate instanceof TypedArray) {
       // @ts-ignore
       const date = this.lstDate.get().subarray(0, length);
       // @ts-ignore
       const value = this.lstValue.get().subarray(0, length);
-      if (date.indexOf(0) === -1) return { dateDay: this.dateDay.get(), date, value };
+      if (!date.some((d: number) => !this.isDateOfDay(d, dateDay))) return { dateDay, date, value };
       return {
-        dateDay: this.dateDay.get(),
-        date: date.filter((d: number) => d !== 0),
-        value: value.filter((_: number, idx: number) => date[idx] !== 0),
+        dateDay,
+        date: date.filter((d: number) => this.isDateOfDay(d, dateDay)),
+        value: value.filter((_: number, idx: number) => this.isDateOfDay(date[idx], dateDay)),
       };
     }
     const date = [],
       value = [];
     for (let idx = 0; idx < length; idx++) {
       const d = this.lstDate[idx].get();
-      if (d === 0) continue;
+      if (!this.isDateOfDay(d, dateDay)) continue;
       date.push(d);
       value.push(this.lstValue[idx].get());
     }
     return {
-      dateDay: this.dateDay.get(),
+      dateDay,
       date,
       value,
     };
+  }
+
+  /**
+   * A date read in this day: not an empty slot (0), not before the day. A day
+   * reused for a new date keeps the old day's values past its length
+   * (reuseFor): older than the day, they are skipped even by a read past
+   * length.
+   * @param {number} date
+   * @param {number} [dateDay=this.dateDay.get()]
+   * @returns {boolean}
+   * @memberof SpinalTimeSeriesArchiveDay
+   */
+  public isDateOfDay(date: number, dateDay: number = this.dateDay?.get()): boolean {
+    if (date === 0) return false;
+    return !(dateDay > 0 && date < dateDay);
   }
 
   /**
@@ -267,8 +284,8 @@ export class SpinalTimeSeriesArchiveDay extends Model {
 
   /**
    * Makes this day (one leaving the archive : older than maxDay) the day of
-   * another date, empty, instead of a new day : its slots are kept (emptied)
-   * and the hub creates no new models for them. Its buffer is cut down to
+   * another date, empty (length 0), instead of a new day : its slots are kept
+   * as they are and the hub creates no new models for them. Its buffer is cut down to
    * maxSize when larger (a day of a burst of values does not stay that big).
    * @param {number} dateDay the day it now holds (00:00 UTC)
    * @param {number} maxSize the slots kept at most
@@ -276,15 +293,13 @@ export class SpinalTimeSeriesArchiveDay extends Model {
    */
   public reuseFor(dateDay: number, maxSize: number): void {
     this.upgradeFromOldTimeSeries();
-    const length = Math.min(this.length.get(), this.lstDate.length);
     if (this.lstDate.length > maxSize) {
       this.lstDate.splice(maxSize, this.lstDate.length - maxSize);
       this.lstValue.splice(maxSize, this.lstValue.length - maxSize);
     }
-    // only the slots written : the others are already empty
-    for (let idx = 0; idx < Math.min(length, this.lstDate.length); idx++) {
-      if (this.lstDate[idx].get() !== 0 || this.lstValue[idx].get() !== 0) this.setLstVal(idx, 0, 0);
-    }
+    // the slots keep the old values until written again : every reader stops
+    // at length (get, at, the hub's conversion to native series), and zeroing
+    // them would send as much to the hub as the day it replaces
     this.length.set(0);
     this.dateDay.set(dateDay);
     this.zeroDatesChecked = true;

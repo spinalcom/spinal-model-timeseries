@@ -667,7 +667,8 @@ function readDay(
   }
   for (; index < archiveLen; index += 1) {
     const dateValue = archive.get(index);
-    if (dateValue.date === 0) continue; // skip empty timeseries
+    // skip empty timeseries, and the dates before the day (the values a reused day had)
+    if (typeof archive.isDateOfDay === 'function' ? !archive.isDateOfDay(dateValue.date) : dateValue.date === 0) continue;
     if (dateValue.date > interval.endEpoch || dateValue.date < interval.normalizedStart) return false;
     out.push(dateValue);
   }

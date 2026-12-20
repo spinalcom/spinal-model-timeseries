@@ -97,17 +97,21 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
      * @returns {Promise<SpinalTimeSeriesArchiveDay>}
      * @memberof SpinalTimeSeriesArchive
      */
-    getOrCreateArchiveAtDate(atDate) {
+    getOrCreateArchiveAtDate(atDate, maxDay) {
         const date = SpinalTimeSeriesArchive.normalizeDate(atDate);
         if (isNaN(date)) {
             throw `the value [${atDate}] is not a valid date`;
         }
-        return this.getOrCreateDay(date, true);
+        return this.getOrCreateDay(date, true, maxDay);
     }
-    getOrCreateDay(date, mayRealign) {
+    /**
+     * @param {number} [maxDay] the days the series keeps : a new day takes the
+     * place of the oldest one leaving the archive, see takeLeavingDay
+     */
+    getOrCreateDay(date, mayRealign, maxDay) {
         if (!this.isAligned()) {
             return mayRealign
-                ? this.realign().then(() => this.getOrCreateDay(date, false))
+                ? this.realign().then(() => this.getOrCreateDay(date, false, maxDay))
                 : Promise.reject(new MisalignedError(this));
         }
         this.cleanUpNaNDates();
@@ -125,27 +129,66 @@ class SpinalTimeSeriesArchive extends spinal_core_connectorjs_1.Model {
                     // the list said this archive is another day : rebuilt, then looked for again
                     if (!mayRealign)
                         throw new MisalignedError(this, date, day);
-                    return this.realign().then(() => this.getOrCreateDay(date, false));
+                    return this.realign().then(() => this.getOrCreateDay(date, false, maxDay));
                 });
                 return this.keepLoaded(date, promise);
             }
         }
-        const value = new SpinalTimeSeriesArchiveDay_1.SpinalTimeSeriesArchiveDay(this.initialBlockSize.get());
+        if (!(maxDay > 0)) {
+            const prom = Promise.resolve(this.addDay(date, new SpinalTimeSeriesArchiveDay_1.SpinalTimeSeriesArchiveDay(this.initialBlockSize.get())));
+            this.itemLoadedDictionary.set(date, prom);
+            return prom;
+        }
+        // the oldest day leaving the archive becomes this one (loaded first : set
+        // at once, so that a second write of the same day waits for it)
+        const prom = this.takeLeavingDay(date, maxDay)
+            .catch(() => undefined)
+            .then((reused) => this.addDay(date, reused !== null && reused !== void 0 ? reused : new SpinalTimeSeriesArchiveDay_1.SpinalTimeSeriesArchiveDay(this.initialBlockSize.get())));
+        this.itemLoadedDictionary.set(date, prom);
+        return prom;
+    }
+    /** a day put in the archive at its place (the dates stay sorted) */
+    addDay(date, value) {
         value.dateDay.set(date);
-        // search index
         let index = 0;
         for (let idx = 0; idx < this.lstDate.length; idx += 1) {
-            const element = this.lstDate[idx];
-            if (element > date) {
+            if (this.lstDate[idx].get() > date)
                 break;
-            }
             index += 1;
         }
         this.lstDate.insert(index, [date]);
         this.lstItem.insert(index, [new spinal_core_connectorjs_1.Ptr(value)]);
-        const prom = Promise.resolve(value);
-        this.itemLoadedDictionary.set(date, prom);
-        return prom;
+        return value;
+    }
+    /**
+     * The oldest day that the purge (maxDay) removes, taken out of the archive
+     * and emptied for the day of date (SpinalTimeSeriesArchiveDay.reuseFor) :
+     * the hub keeps its models instead of freeing them and creating the same
+     * number for the new day. undefined when none leaves (or date leaves too).
+     */
+    takeLeavingDay(date, maxDay) {
+        var _a, _b;
+        return __awaiter(this, void 0, void 0, function* () {
+            const minDateMS = Date.now() - maxDay * 86400000;
+            if (date <= minDateMS || !this.isAligned() || this.lstDate.length === 0)
+                return undefined;
+            const oldDate = this.lstDate[0].get();
+            if (!(oldDate <= minDateMS))
+                return undefined;
+            const ptr = this.lstItem[0];
+            const day = yield (0, loadPtr_1.loadPtr)(this.loadPtrDictionary, ptr);
+            // the lists may have changed while it loaded : only the same day at the same place
+            if (!this.isAligned() || this.lstDate.length === 0 || this.lstDate[0].get() !== oldDate || this.lstItem[0] !== ptr)
+                return undefined;
+            if (!isDayOf(day, oldDate) || typeof (day === null || day === void 0 ? void 0 : day.reuseFor) !== 'function')
+                return undefined;
+            this.lstDate.splice(0, 1);
+            this.lstItem.splice(0, 1);
+            this.itemLoadedDictionary.delete(oldDate);
+            const used = Math.min((_b = (_a = day.length) === null || _a === void 0 ? void 0 : _a.get()) !== null && _b !== void 0 ? _b : 0, day.getActualBufferSize());
+            day.reuseFor(date, Math.max(this.initialBlockSize.get(), Math.ceil(used * 1.25)));
+            return day;
+        });
     }
     /**
      * @memberof SpinalTimeSeriesArchive
@@ -624,8 +667,9 @@ function readDay(archive, dayDate, interval, out) {
     }
     for (; index < archiveLen; index += 1) {
         const dateValue = archive.get(index);
-        if (dateValue.date === 0)
-            continue; // skip empty timeseries
+        // skip empty timeseries, and the dates before the day (the values a reused day had)
+        if (typeof archive.isDateOfDay === 'function' ? !archive.isDateOfDay(dateValue.date) : dateValue.date === 0)
+            continue;
         if (dateValue.date > interval.endEpoch || dateValue.date < interval.normalizedStart)
             return false;
         out.push(dateValue);

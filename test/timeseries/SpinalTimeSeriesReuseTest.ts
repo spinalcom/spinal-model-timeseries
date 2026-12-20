@@ -110,13 +110,54 @@ describe('SpinalTimeSeries day leaving the archive reused for the new day', () =
     assert.deepStrictEqual(pairs(<any>[today.at(0)]), [[D0 + 2 * HOUR, 5]]);
     assert.strictEqual(today.length.get(), 1);
     assert.strictEqual(today.getActualBufferSize(), 150);
-    assert.ok(slots(today).slice(1).every(([d, v]) => d === 0 && v === 0));
+    // the slots past length keep the old day's values (not sent again), never read
+    assert.deepStrictEqual(slots(today)[1], [D0 - 2 * DAY + HOUR + 1000, 1]);
+    assert.strictEqual(today.at(1), undefined);
     assert.deepStrictEqual(archive.getDates().get(), [D0 - DAY, D0]);
     const points = await ts.getFromIntervalTime(D0 - 3 * DAY, D0 + 3 * HOUR);
     assert.deepStrictEqual(pairs(points), [
       [D0 - DAY + HOUR, 1],
       [D0 + 2 * HOUR, 5],
     ]);
+  });
+
+  it('a reused day written out of order reads only its own values', async () => {
+    const ts = new SpinalTimeSeries(50, 1);
+    tk.freeze(D0 - DAY + HOUR);
+    for (let i = 0; i < 30; i++) await ts.push(100 + i, D0 - DAY + HOUR + i * 1000);
+    tk.freeze(D0 + 5 * HOUR);
+    await ts.insert(3, D0 + 3 * HOUR);
+    await ts.insert(1, D0 + 1 * HOUR);
+    await ts.push(5, D0 + 5 * HOUR);
+    await ts.insert(2, D0 + 2 * HOUR);
+    const archive = await ts.getArchive();
+    const day = await archive.getOrCreateArchiveAtDate(D0);
+    const got = day.get();
+    assert.deepStrictEqual([Array.from(got.date), Array.from(got.value)], [
+      [D0 + HOUR, D0 + 2 * HOUR, D0 + 3 * HOUR, D0 + 5 * HOUR],
+      [1, 2, 3, 5],
+    ]);
+    const points = await ts.getFromIntervalTime(D0 - 2 * DAY, D0 + 6 * HOUR);
+    assert.deepStrictEqual(pairs(points), [[D0 + HOUR, 1], [D0 + 2 * HOUR, 2], [D0 + 3 * HOUR, 3], [D0 + 5 * HOUR, 5]]);
+  });
+
+  it('a day whose length goes past what was written skips the dates before the day', async () => {
+    const ts = new SpinalTimeSeries(50, 1);
+    tk.freeze(D0 - DAY + HOUR);
+    for (let i = 0; i < 10; i++) await ts.push(100 + i, D0 - DAY + HOUR + i * 1000);
+    tk.freeze(D0 + 3 * HOUR);
+    await ts.push(1, D0 + HOUR);
+    await ts.push(2, D0 + 2 * HOUR);
+    const archive = await ts.getArchive();
+    const day = await archive.getOrCreateArchiveAtDate(D0);
+    // a length wrong by 5 (a reader that would not stop at length): the old values are not read
+    day.length.set(7);
+    // a value of the day after them is still read (skipped, not a stop)
+    (<any>day).setLstVal(5, D0 + 2 * HOUR + 1000, 3);
+    const got = day.get();
+    assert.deepStrictEqual([Array.from(got.date), Array.from(got.value)], [[D0 + HOUR, D0 + 2 * HOUR, D0 + 2 * HOUR + 1000], [1, 2, 3]]);
+    const points = await ts.getFromIntervalTime(D0 - 2 * DAY, D0 + 3 * HOUR);
+    assert.deepStrictEqual(pairs(points), [[D0 + HOUR, 1], [D0 + 2 * HOUR, 2], [D0 + 2 * HOUR + 1000, 3]]);
   });
 
   it('two writes of the same new day at once: one day, the leaving one', async () => {
