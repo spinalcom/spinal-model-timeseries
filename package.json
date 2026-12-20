@@ -18,7 +18,7 @@
   "license": "SPINALCOM",
   "types": "./dist/index.d.ts",
   "engines": {
-    "node": ">=24"
+    "node": ">=20.19"
   },
   "bugs": {
     "url": "https://github.com/spinalcom/spinal-model-timeseries/issues"
