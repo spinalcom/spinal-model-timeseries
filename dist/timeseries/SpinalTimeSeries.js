@@ -192,7 +192,7 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
         let currentDay;
         const archive = await this.getArchive();
         if (this.maxDay.get() !== 0) {
-            currentDay = await archive.getOrCreateArchiveAtDate(date);
+            currentDay = await archive.getOrCreateArchiveAtDate(date, this.maxDay.get());
             currentDay.insert((0, native_1.roundForSeries)(this, (0, native_1.valueAs)(value, 'number')), date);
         }
         archive.purgeArchive(this.maxDay.get());
@@ -289,7 +289,7 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
         if (this.dayCache !== null && this.dayCache.day === day) {
             return this.dayCache.promise;
         }
-        const promise = this.getArchive().then((archive) => archive.getOrCreateArchiveAtDate(day));
+        const promise = this.getArchive().then((archive) => archive.getOrCreateArchiveAtDate(day, this.maxDay.get()));
         this.dayCache = { day, promise };
         // a failed load is tried again on the next call
         promise.catch(() => {

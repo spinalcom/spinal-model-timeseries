@@ -39,8 +39,21 @@ export declare class SpinalTimeSeriesArchive extends Model {
      * @returns {Promise<SpinalTimeSeriesArchiveDay>}
      * @memberof SpinalTimeSeriesArchive
      */
-    getOrCreateArchiveAtDate(atDate: number | string | Date): Promise<SpinalTimeSeriesArchiveDay>;
+    getOrCreateArchiveAtDate(atDate: number | string | Date, maxDay?: number): Promise<SpinalTimeSeriesArchiveDay>;
+    /**
+     * @param {number} [maxDay] the days the series keeps : a new day takes the
+     * place of the oldest one leaving the archive, see takeLeavingDay
+     */
     private getOrCreateDay;
+    /** a day put in the archive at its place (the dates stay sorted) */
+    private addDay;
+    /**
+     * The oldest day that the purge (maxDay) removes, taken out of the archive
+     * and emptied for the day of date (SpinalTimeSeriesArchiveDay.reuseFor) :
+     * the hub keeps its models instead of freeing them and creating the same
+     * number for the new day. undefined when none leaves (or date leaves too).
+     */
+    private takeLeavingDay;
     /**
      * @memberof SpinalTimeSeriesArchive
      */

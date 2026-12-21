@@ -274,7 +274,7 @@ export class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> extends 
     let currentDay: SpinalTimeSeriesArchiveDay;
     const archive = await this.getArchive();
     if (this.maxDay.get() !== 0) {
-      currentDay = await archive.getOrCreateArchiveAtDate(date);
+      currentDay = await archive.getOrCreateArchiveAtDate(date, this.maxDay.get());
       currentDay.insert(roundForSeries(this, <number>valueAs(value, 'number')), date);
     }
     archive.purgeArchive(this.maxDay.get());
@@ -382,7 +382,7 @@ export class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> extends 
       return this.dayCache.promise;
     }
     const promise = this.getArchive().then((archive) =>
-      archive.getOrCreateArchiveAtDate(day)
+      archive.getOrCreateArchiveAtDate(day, this.maxDay.get())
     );
     this.dayCache = { day, promise };
     // a failed load is tried again on the next call
