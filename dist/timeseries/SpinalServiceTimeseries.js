@@ -122,6 +122,20 @@ async function applyTimeSeriesConfig(timeSeries, cfg) {
 function warnInvalidAttribute(endpointNodeId, label, raw, expected = 'a valid integer') {
     console.warn(`[spinal-model-timeseries] endpoint ${endpointNodeId}: "${label}" = "${raw}" is not ${expected}, ignored`);
 }
+// The last hours / days up to now. Plain functions: the apps keep the service's methods in tables and call them
+// unbound (viewer, spinaltwin: BtnMappingDate), so getDataFromLastHours / getDataFromLast24Hours must not use `this`
+function lastHours(numberOfHours = 1) {
+    const end = Date.now();
+    const start = new Date();
+    start.setUTCHours(start.getUTCHours() - numberOfHours);
+    return { start, end };
+}
+function lastDays(numberOfDays = 1) {
+    const end = Date.now();
+    const start = new Date();
+    start.setDate(start.getDate() - numberOfDays);
+    return { start, end };
+}
 /**
  * @class SpinalServiceTimeseries
  */
@@ -407,7 +421,7 @@ class SpinalServiceTimeseries {
     getDataFromLast24Hours(timeseries) {
         if (!(0, native_1.storeOf)(timeseries))
             return timeseries.getDataFromLast24Hours();
-        const { start, end } = this.getDateFromLastDays(1);
+        const { start, end } = lastDays(1);
         return readIntervalGen(timeseries, start, end, false);
     }
     /**
@@ -419,7 +433,7 @@ class SpinalServiceTimeseries {
     getDataFromLastHours(timeseries, numberOfHours = 1) {
         if (!(0, native_1.storeOf)(timeseries))
             return timeseries.getDataFromLastHours(numberOfHours);
-        const { start, end } = this.getDateFromLastHours(numberOfHours);
+        const { start, end } = lastHours(numberOfHours);
         return readIntervalGen(timeseries, start, end, false);
     }
     /**
@@ -509,10 +523,7 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getDateFromLastHours(numberOfHours = 1) {
-        const end = Date.now();
-        const start = new Date();
-        start.setUTCHours(start.getUTCHours() - numberOfHours);
-        return { start, end };
+        return lastHours(numberOfHours);
     }
     /**
      * @param {number} [numberOfDays=1]
@@ -520,10 +531,7 @@ class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     getDateFromLastDays(numberOfDays = 1) {
-        const end = Date.now();
-        const start = new Date();
-        start.setDate(start.getDate() - numberOfDays);
-        return { start, end };
+        return lastDays(numberOfDays);
     }
     /**
      * @param {EndpointId} endpointNodeId

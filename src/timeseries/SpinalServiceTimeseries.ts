@@ -178,6 +178,22 @@ function warnInvalidAttribute(
   );
 }
 
+// The last hours / days up to now. Plain functions: the apps keep the service's methods in tables and call them
+// unbound (viewer, spinaltwin: BtnMappingDate), so getDataFromLastHours / getDataFromLast24Hours must not use `this`
+function lastHours(numberOfHours: number = 1): TimeSeriesIntervalDate {
+  const end = Date.now();
+  const start = new Date();
+  start.setUTCHours(start.getUTCHours() - numberOfHours);
+  return { start, end };
+}
+
+function lastDays(numberOfDays: number = 1): TimeSeriesIntervalDate {
+  const end = Date.now();
+  const start = new Date();
+  start.setDate(start.getDate() - numberOfDays);
+  return { start, end };
+}
+
 /**
  * @class SpinalServiceTimeseries
  */
@@ -538,7 +554,7 @@ export class SpinalServiceTimeseries {
     timeseries: SpinalTimeSeries<V>
   ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     if (!storeOf(timeseries)) return timeseries.getDataFromLast24Hours();
-    const { start, end } = this.getDateFromLastDays(1);
+    const { start, end } = lastDays(1);
     return readIntervalGen(timeseries, start, end, false);
   }
 
@@ -553,7 +569,7 @@ export class SpinalServiceTimeseries {
     numberOfHours: number = 1
   ): Promise<AsyncIterableIterator<SpinalDateValue<V>>> {
     if (!storeOf(timeseries)) return timeseries.getDataFromLastHours(numberOfHours);
-    const { start, end } = this.getDateFromLastHours(numberOfHours);
+    const { start, end } = lastHours(numberOfHours);
     return readIntervalGen(timeseries, start, end, false);
   }
 
@@ -667,10 +683,7 @@ export class SpinalServiceTimeseries {
   public getDateFromLastHours(
     numberOfHours: number = 1
   ): TimeSeriesIntervalDate {
-    const end = Date.now();
-    const start = new Date();
-    start.setUTCHours(start.getUTCHours() - numberOfHours);
-    return { start, end };
+    return lastHours(numberOfHours);
   }
 
   /**
@@ -679,10 +692,7 @@ export class SpinalServiceTimeseries {
    * @memberof SpinalServiceTimeseries
    */
   public getDateFromLastDays(numberOfDays: number = 1): TimeSeriesIntervalDate {
-    const end = Date.now();
-    const start = new Date();
-    start.setDate(start.getDate() - numberOfDays);
-    return { start, end };
+    return lastDays(numberOfDays);
   }
 
   /**

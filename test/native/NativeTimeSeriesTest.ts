@@ -184,6 +184,29 @@ const near = (a: number, b: number) => a === b || (isNaN(a) && isNaN(b)) || Math
     assert.deepStrictEqual(await native.getFromIntervalTime(0, Date.now() + DAY), []);
     assert.deepStrictEqual(await native.getCurrent(), { date: NaN, value: NaN });
   });
+  it('reads the last hours / 24 hours with the methods taken off the service (as the viewer and spinaltwin call them)', async () => {
+    const native = new SpinalTimeSeries(50, -1);
+    await new Promise<void>((resolve, reject) =>
+      spinalCore.store(conn, new Model({ native }), '/__users__/admin/ts-unbound', () => resolve(), reject)
+    );
+    const now = Date.now();
+    await native.push(1, now - 30 * 3600000);
+    await native.push(2, now - 5 * 3600000);
+    await native.push(3, now - 1000);
+    const service = new SpinalServiceTimeseries();
+    // the apps keep these in a table and call func(timeseries, n): `this` is not the service
+    const lastHours = service.getDataFromLastHours;
+    const last24 = service.getDataFromLast24Hours;
+    const read = async (gen: AsyncIterableIterator<SpinalDateValue>) => {
+      const out: number[] = [];
+      for await (const v of gen) out.push(<number>v.value);
+      return out;
+    };
+    assert.deepStrictEqual(await read(await lastHours.call([], native, 1)), [3]);
+    assert.deepStrictEqual(await read(await lastHours.call(undefined, native, 6)), [2, 3]);
+    assert.deepStrictEqual(await read(await last24.call([], native)), [2, 3]);
+  });
+
   it('keeps texts: values, current value, time per value; numbers given become their text', async () => {
     const texts = new SpinalTimeSeries<string>(50, -1, undefined, 'text');
     assert.ok(texts.isNative());
