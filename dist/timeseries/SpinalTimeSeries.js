@@ -232,6 +232,49 @@ class SpinalTimeSeries extends spinal_core_connectorjs_1.Model {
         return (0, native_1.durationsOf)(await this.getFromIntervalTime(s, e, true), s, e);
     }
     /**
+     * Buckets of `width` ms (default 15 minutes; '15m', '1h' or ms, dividing a day) from start to end: count, min, max,
+     * first, last, mean of the values of each. On a hub keeping the past reduced, folded by the hub, its buckets where
+     * it reduced (never narrower than them); for a series of days or on an older hub, folded here from the values. A
+     * text series has none.
+     */
+    getBuckets(start, end = Date.now(), width = native_1.BUCKET_WIDTH) {
+        return (0, native_1.nativeBuckets)(this, start, end, width);
+    }
+    /**
+     * The range as the hub keeps it, said as such: the values where it has them, the buckets where it reduced the past
+     * (numbers), the changes where it kept them (booleans, texts: given as values), and the parts reduced. resolution
+     * 'raw': the values at full resolution only; 'buckets': buckets over the whole range (step: their width). A series
+     * of days or a hub that reduces nothing: every value, no part reduced. getFromIntervalTime is unchanged: on a
+     * reduced range it gives one point per bucket (the last value, at its date), and getReducedSpans says where.
+     */
+    getFromIntervalTimeReduced(start, end = Date.now(), options = {}) {
+        return (0, native_1.nativeReducedRead)(this, start, end, options);
+    }
+    /** the parts of the range the hub keeps reduced, in date order (none for a series of days or on an older hub) */
+    getReducedSpans(start = 0, end = Date.now()) {
+        return (0, native_1.nativeReducedSpans)(this, start, end);
+    }
+    /** the rule of the series kept by the hub, the levels it follows, the days kept */
+    getRule() {
+        return (0, native_1.nativeGetRule)(this);
+    }
+    /**
+     * Gives the series kept by the hub its own rule (e.g. `{ fullDays: 1, width1: '1m' }`, `{ neverReduced: true }`);
+     * resolves once the hub follows it, rejects when it refused it (the series keeps its rule). The maxDay of the series
+     * is not part of it.
+     */
+    setRule(rule) {
+        return (0, native_1.nativeSetRule)(this, rule);
+    }
+    /** the hub's rule again */
+    clearRule() {
+        return (0, native_1.nativeClearRule)(this);
+    }
+    /** the rule, the levels followed and the counters of the series (values added, refused, segments by width) */
+    getInfo() {
+        return (0, native_1.nativeInfo)(this);
+    }
+    /**
      * The UTC days with values (the start of each), sorted, from start to end: what `getArchive().getDates()` listed,
      * for both kinds of series.
      */

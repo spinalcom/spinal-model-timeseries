@@ -57,7 +57,22 @@ import {
   timeOf,
   valueAs,
   valueTypeOf,
+  BUCKET_WIDTH,
+  nativeBuckets,
+  nativeClearRule,
+  nativeGetRule,
+  nativeInfo,
+  nativeReducedRead,
+  nativeReducedSpans,
+  nativeSetRule,
 } from './native';
+import type {
+  SpinalTimeSeriesBucket,
+  SpinalTimeSeriesReducedRead,
+  SpinalTimeSeriesReducedSpan,
+  SpinalTimeSeriesRule,
+  SpinalTimeSeriesRuleState,
+} from '../interfaces/SpinalTimeSeriesLong';
 
 /**
  * @class SpinalTimeSeries
@@ -319,6 +334,67 @@ export class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> extends 
     const s = timeOf(start, 'start');
     const e = timeOf(end, 'end');
     return durationsOf(await this.getFromIntervalTime(s, e, true), s, e);
+  }
+
+  /**
+   * Buckets of `width` ms (default 15 minutes; '15m', '1h' or ms, dividing a day) from start to end: count, min, max,
+   * first, last, mean of the values of each. On a hub keeping the past reduced, folded by the hub, its buckets where
+   * it reduced (never narrower than them); for a series of days or on an older hub, folded here from the values. A
+   * text series has none.
+   */
+  public getBuckets(
+    start: number | string | Date,
+    end: number | string | Date = Date.now(),
+    width: number | string = BUCKET_WIDTH
+  ): Promise<SpinalTimeSeriesBucket[]> {
+    return nativeBuckets(this, start, end, width);
+  }
+
+  /**
+   * The range as the hub keeps it, said as such: the values where it has them, the buckets where it reduced the past
+   * (numbers), the changes where it kept them (booleans, texts: given as values), and the parts reduced. resolution
+   * 'raw': the values at full resolution only; 'buckets': buckets over the whole range (step: their width). A series
+   * of days or a hub that reduces nothing: every value, no part reduced. getFromIntervalTime is unchanged: on a
+   * reduced range it gives one point per bucket (the last value, at its date), and getReducedSpans says where.
+   */
+  public getFromIntervalTimeReduced(
+    start: number | string | Date,
+    end: number | string | Date = Date.now(),
+    options: { resolution?: 'auto' | 'raw' | 'buckets'; step?: number | string } = {}
+  ): Promise<SpinalTimeSeriesReducedRead<V>> {
+    return nativeReducedRead(this, start, end, options);
+  }
+
+  /** the parts of the range the hub keeps reduced, in date order (none for a series of days or on an older hub) */
+  public getReducedSpans(
+    start: number | string | Date = 0,
+    end: number | string | Date = Date.now()
+  ): Promise<SpinalTimeSeriesReducedSpan[]> {
+    return nativeReducedSpans(this, start, end);
+  }
+
+  /** the rule of the series kept by the hub, the levels it follows, the days kept */
+  public getRule(): Promise<SpinalTimeSeriesRuleState> {
+    return nativeGetRule(this);
+  }
+
+  /**
+   * Gives the series kept by the hub its own rule (e.g. `{ fullDays: 1, width1: '1m' }`, `{ neverReduced: true }`);
+   * resolves once the hub follows it, rejects when it refused it (the series keeps its rule). The maxDay of the series
+   * is not part of it.
+   */
+  public setRule(rule: SpinalTimeSeriesRule): Promise<SpinalTimeSeriesRuleState> {
+    return nativeSetRule(this, rule);
+  }
+
+  /** the hub's rule again */
+  public clearRule(): Promise<SpinalTimeSeriesRuleState> {
+    return nativeClearRule(this);
+  }
+
+  /** the rule, the levels followed and the counters of the series (values added, refused, segments by width) */
+  public getInfo(): Promise<any> {
+    return nativeInfo(this);
   }
 
   /**

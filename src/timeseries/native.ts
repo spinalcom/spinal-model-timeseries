@@ -26,6 +26,14 @@ import * as connector from 'spinal-core-connectorjs';
 import { FileSystem, Lst, Val } from 'spinal-core-connectorjs';
 import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
 import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
+import type {
+  SpinalTimeSeriesAddResult,
+  SpinalTimeSeriesBucket,
+  SpinalTimeSeriesReducedRead,
+  SpinalTimeSeriesReducedSpan,
+  SpinalTimeSeriesRule,
+  SpinalTimeSeriesRuleState,
+} from '../interfaces/SpinalTimeSeriesLong';
 import { SpinalTimeSeriesConfig } from '../SpinalTimeSeriesConfig';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 
@@ -68,6 +76,18 @@ export interface NativeStore {
   /** the decimals the hub rounds to (spinal-core-connectorjs with timeseries-decimals; none before) */
   decimals?: number;
   setDecimals?(decimals: number): void;
+  // the long retention (spinal-core-connectorjs with TimeSeries.addMany, a hub naming timeseries-batch)
+  read?(
+    start: number,
+    end: number,
+    options?: { resolution?: 'auto' | 'raw' | 'buckets'; step?: number | string }
+  ): Promise<{ values: SpinalDateValue<any>[]; rows: SpinalTimeSeriesBucket[]; reduced: SpinalTimeSeriesReducedSpan[] }>;
+  rowsGen?(start: number, end: number, options?: { step?: number | string }): AsyncIterableIterator<SpinalTimeSeriesBucket>;
+  reducedSpans?(start: number, end: number): Promise<SpinalTimeSeriesReducedSpan[]>;
+  getRule?(): Promise<SpinalTimeSeriesRuleState>;
+  setRule?(rule: SpinalTimeSeriesRule): Promise<SpinalTimeSeriesRuleState>;
+  clearRule?(): Promise<SpinalTimeSeriesRuleState>;
+  info?(): Promise<any>;
 }
 
 const SCALE = [1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9];
@@ -394,4 +414,220 @@ export class NativeArchiveView {
 
   /** the hub drops the days older than maxDay itself */
   public purgeArchive(): void {}
+}
+
+// ---------------------------------------------------------------- the long retention (SpinalHub stage 2)
+
+/** the default width of the buckets: 15 minutes */
+export const BUCKET_WIDTH = 900000;
+
+/**
+ * Whether the hub keeps the past of its series reduced and takes their rules and B (it names "timeseries-batch") and
+ * the connector reads it (TimeSeries.hasLongRetention).
+ */
+export function hubHasLongRetention(): boolean {
+  const TimeSeries: any = connectorTimeSeries();
+  return !!TimeSeries && typeof TimeSeries.hasLongRetention === 'function' && TimeSeries.hasLongRetention();
+}
+
+/** the store reads the reduced past: a series kept by the hub, a connector that has it, a hub that does it */
+function longStore(store: NativeStore | undefined): store is NativeStore & Required<Pick<NativeStore, 'read' | 'rowsGen'>> {
+  return !!store && typeof store.read === 'function' && typeof store.rowsGen === 'function' && hubHasLongRetention();
+}
+
+/** a width of buckets in ms ('15m', '1h', '900s', '500ms' or ms), dividing a day */
+export function widthOf(width: number | string): number {
+  let ms: number;
+  if (typeof width === 'number') ms = width;
+  else {
+    const m = /^(\d{1,9})(ms|s|m|h)?$/.exec(width.trim());
+    ms = m ? Number(m[1]) * ({ ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2] ?? 'ms']) : NaN;
+  }
+  if (!Number.isInteger(ms) || ms <= 0 || DAY % ms !== 0) throw new RangeError(`a width of buckets must divide a day (${width})`);
+  return ms;
+}
+
+/**
+ * The values folded into buckets of `width` ms as the hub folds them (count with the NaN, min / max / first / last /
+ * mean of the others; a boolean 1 / 0), in date order: for a series of days (1.x) and a hub without the long retention.
+ */
+export function foldBuckets(values: SpinalDateValue<any>[], width: number): SpinalTimeSeriesBucket[] {
+  const out: SpinalTimeSeriesBucket[] = [];
+  let b: SpinalTimeSeriesBucket & { sum: number; valid: number } = null;
+  for (const v of values) {
+    const start = Math.floor(v.date / width) * width;
+    if (!b || b.start !== start) {
+      if (b) out.push(closeBucket(b));
+      b = { start, width, count: 0, min: NaN, max: NaN, first: NaN, last: NaN, mean: NaN, sum: 0, valid: 0 };
+    }
+    b.count++;
+    const n = typeof v.value === 'boolean' ? (v.value ? 1 : 0) : Number(v.value);
+    if (isNaN(n)) continue;
+    if (b.valid++ === 0) {
+      b.min = b.max = b.first = n;
+    } else {
+      if (n < b.min) b.min = n;
+      if (n > b.max) b.max = n;
+    }
+    b.last = n;
+    b.sum += n;
+  }
+  if (b) out.push(closeBucket(b));
+  return out;
+}
+
+function closeBucket(b: SpinalTimeSeriesBucket & { sum: number; valid: number }): SpinalTimeSeriesBucket {
+  const { sum, valid, ...out } = b;
+  out.mean = valid > 0 ? sum / valid : NaN;
+  return out;
+}
+
+/**
+ * The buckets of `width` ms from start to end: folded by the hub (its buckets where it reduced, never narrower than
+ * them) on a hub with the long retention, folded here from the values elsewhere (a series of days, an older hub or
+ * connector). A text series has none.
+ */
+export async function nativeBuckets(
+  timeSeries: unknown,
+  start: number | string | Date,
+  end: number | string | Date,
+  width: number | string = BUCKET_WIDTH
+): Promise<SpinalTimeSeriesBucket[]> {
+  const w = widthOf(width);
+  const s = timeOf(start, 'start');
+  const e = timeOf(end, 'end');
+  const store = storeOf(timeSeries);
+  if (store?.kind === 'text') throw new Error('a text series has no buckets: read its values');
+  if (longStore(store)) {
+    const out: SpinalTimeSeriesBucket[] = [];
+    for await (const row of store.rowsGen(s, e, { step: w })) out.push(row);
+    return out;
+  }
+  const values: SpinalDateValue<any>[] = [];
+  if (store) for await (const v of nativeIntervalGen(store, s, e, false)) values.push(v);
+  else values.push(...(await (<any>timeSeries).getFromIntervalTime(s, e, false)));
+  return foldBuckets(values, w);
+}
+
+/**
+ * The range as the hub keeps it: the values where it has them, the buckets where it reduced, the parts reduced
+ * (resolution 'raw': the values at full resolution only; 'buckets': buckets over the whole range, of `step` ms). A
+ * series of days or an older hub: every value (no part reduced), or the values folded here for 'buckets'.
+ */
+export async function nativeReducedRead(
+  timeSeries: unknown,
+  start: number | string | Date,
+  end: number | string | Date,
+  options: { resolution?: 'auto' | 'raw' | 'buckets'; step?: number | string } = {}
+): Promise<SpinalTimeSeriesReducedRead<any>> {
+  const s = timeOf(start, 'start');
+  const e = timeOf(end, 'end');
+  const store = storeOf(timeSeries);
+  const resolution = options.resolution ?? 'auto';
+  if (longStore(store)) {
+    const got = await store.read(s, e, { resolution, step: options.step });
+    return { values: got.values, buckets: got.rows, reduced: got.reduced };
+  }
+  if (resolution === 'buckets') {
+    return { values: [], buckets: await nativeBuckets(timeSeries, s, e, options.step ?? BUCKET_WIDTH), reduced: [] };
+  }
+  const values = store ? await nativeInterval(store, s, e, false) : await (<any>timeSeries).getFromIntervalTime(s, e, false);
+  return { values, buckets: [], reduced: [] };
+}
+
+/** the parts of the range the hub keeps reduced; none for a series of days or on an older hub (it reduces nothing) */
+export async function nativeReducedSpans(
+  timeSeries: unknown,
+  start: number | string | Date = 0,
+  end: number | string | Date = Date.now()
+): Promise<SpinalTimeSeriesReducedSpan[]> {
+  const store = storeOf(timeSeries);
+  if (!longStore(store) || typeof store.reducedSpans !== 'function') return [];
+  return store.reducedSpans(timeOf(start, 'start'), timeOf(end, 'end'));
+}
+
+/** the store of a series that can have a rule; throws a clear error otherwise (the connector's own on an older hub) */
+function ruleStore(timeSeries: unknown, what: string): NativeStore {
+  const store = storeOf(timeSeries);
+  if (!store) throw new Error(`${what}: a series of days (1.x) has no rule: only a series kept by the hub has one`);
+  if (typeof store.getRule !== 'function') {
+    throw new Error(`${what}: spinal-core-connectorjs with the long retention of the time series is needed`);
+  }
+  return store;
+}
+
+export async function nativeGetRule(timeSeries: unknown): Promise<SpinalTimeSeriesRuleState> {
+  return ruleStore(timeSeries, 'getRule').getRule();
+}
+
+export async function nativeSetRule(timeSeries: unknown, rule: SpinalTimeSeriesRule): Promise<SpinalTimeSeriesRuleState> {
+  return ruleStore(timeSeries, 'setRule').setRule(rule);
+}
+
+export async function nativeClearRule(timeSeries: unknown): Promise<SpinalTimeSeriesRuleState> {
+  return ruleStore(timeSeries, 'clearRule').clearRule();
+}
+
+export async function nativeInfo(timeSeries: unknown): Promise<any> {
+  return ruleStore(timeSeries, 'getInfo').info();
+}
+
+/** the counters of the time series of the hub (null until written; the connector's error on an older hub) */
+export async function hubTimeSeriesCounters(): Promise<any> {
+  const TimeSeries: any = connectorTimeSeries();
+  if (!TimeSeries || typeof TimeSeries.hubCounters !== 'function') {
+    throw new Error('spinal-core-connectorjs with the long retention of the time series is needed');
+  }
+  return TimeSeries.hubCounters();
+}
+
+/**
+ * Adds the values of many series: one command B a group on a hub with the long retention (the values converted and
+ * rounded as push does), the result of each item; elsewhere each value inserted as insert does (taken: all of them).
+ * The series of days (1.x) are written as insert does too.
+ */
+export async function nativeAddMany(
+  items: { timeSeries: any; values: SpinalDateValue<any>[] }[]
+): Promise<SpinalTimeSeriesAddResult[]> {
+  const results: SpinalTimeSeriesAddResult[] = items.map(() => undefined);
+  const batched: { index: number; series: NativeStore; values: SpinalDateValue<any>[] }[] = [];
+  const TimeSeries: any = connectorTimeSeries();
+  const canBatch = !!TimeSeries && typeof TimeSeries.addMany === 'function' && hubHasLongRetention();
+  for (let index = 0; index < items.length; index++) {
+    const { timeSeries, values } = items[index];
+    const store = storeOf(timeSeries);
+    if (store && canBatch) {
+      if (syncMaxDay(timeSeries, store) === 0) {
+        results[index] = { taken: 0, refused: 0, code: 0, reason: 'taken' };
+        continue;
+      }
+      const kind = store.kind ?? 'number';
+      const converted = values.map((v) => ({
+        date: timeOf(v.date, 'date'),
+        value: roundForSeries(timeSeries, valueAs(v.value, kind)),
+      }));
+      batched.push({ index, series: store, values: converted });
+      continue;
+    }
+    // one value at a time, as insert
+    let taken = 0;
+    try {
+      for (const v of values) {
+        await timeSeries.insert(store ? v.value : roundForSeries(timeSeries, valueAs(v.value, 'number')), v.date);
+        taken++;
+      }
+      results[index] = { taken, refused: 0, code: 0, reason: 'taken' };
+    } catch (error) {
+      results[index] = { taken, refused: values.length - taken, code: -1, reason: 'failed', error: <Error>error };
+    }
+  }
+  if (batched.length > 0) {
+    const got = await TimeSeries.addMany(batched.map((b) => ({ series: b.series, values: b.values })));
+    got.forEach((r: any, k: number) => {
+      const out: SpinalTimeSeriesAddResult = { taken: r.taken, refused: r.refused, code: r.code, reason: r.reason };
+      if (r.error) out.error = r.error;
+      results[batched[k].index] = out;
+    });
+  }
+  return results;
 }

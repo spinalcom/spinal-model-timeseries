@@ -2,6 +2,7 @@ import { SpinalTimeSeries } from './SpinalTimeSeries';
 import type { TimeSeriesIntervalDate } from '../interfaces/TimeSeriesIntervalDate';
 import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
 import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
+import type { SpinalTimeSeriesAddResult, SpinalTimeSeriesBucket, SpinalTimeSeriesReducedRead, SpinalTimeSeriesRule, SpinalTimeSeriesRuleState } from '../interfaces/SpinalTimeSeriesLong';
 type EndpointId = string;
 /**
  * @class SpinalServiceTimeseries
@@ -34,6 +35,45 @@ export declare class SpinalServiceTimeseries {
      * @memberof SpinalServiceTimeseries
      */
     insertFromEndpoint(endpointNodeId: EndpointId, value: number | boolean | string, date: number | string | Date): Promise<boolean>;
+    /**
+     * Adds values to the series of many endpoints at once, each created if needed (its type from its first value, as
+     * insertFromEndpoint). On a hub keeping the past reduced (hubHasLongRetention), the values of the series kept by
+     * the hub go as one command B a group and the result of each item says what the hub took and why it refused the
+     * rest (reason: 'wrong-kind', 'over-rate', 'over-disk-budget', 'reduced-day', ...). Elsewhere each value is
+     * inserted as insertFromEndpoint does. An endpoint whose series cannot be had: code -1, reason 'failed'.
+     */
+    insertManyFromEndpoints(items: {
+        endpointNodeId: EndpointId;
+        values: SpinalDateValue<number | boolean | string>[];
+    }[]): Promise<(SpinalTimeSeriesAddResult & {
+        endpointNodeId: EndpointId;
+    })[]>;
+    /**
+     * insertManyFromEndpoints for series at hand: the values of each series (converted and rounded as insert does), in
+     * one command B a group on a hub with the long retention; the result of each item.
+     */
+    insertMany(items: {
+        timeSeries: SpinalTimeSeries<any>;
+        values: SpinalDateValue<number | boolean | string>[];
+    }[]): Promise<SpinalTimeSeriesAddResult[]>;
+    /** whether the hub keeps the past of its series reduced, and takes rules and batches (SpinalHub "timeseries-batch") */
+    hubHasLongRetention(): boolean;
+    /**
+     * Buckets of the series of the endpoint over the interval (see SpinalTimeSeries.getBuckets): folded by the hub on a
+     * hub with the long retention, here elsewhere.
+     */
+    getBuckets(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate, width?: number | string): Promise<SpinalTimeSeriesBucket[]>;
+    /** the values and buckets of the series of the endpoint as the hub keeps them (SpinalTimeSeries.getFromIntervalTimeReduced) */
+    getDataReduced<V extends SpinalTimeSeriesValue = number>(endpointNodeId: EndpointId, timeSeriesIntervalDate: TimeSeriesIntervalDate, options?: {
+        resolution?: 'auto' | 'raw' | 'buckets';
+        step?: number | string;
+    }): Promise<SpinalTimeSeriesReducedRead<V>>;
+    /** the rule of the series of the endpoint (a series kept by the hub) */
+    getRule(endpointNodeId: EndpointId): Promise<SpinalTimeSeriesRuleState>;
+    /** gives the series of the endpoint its own rule (SpinalTimeSeries.setRule); null: the hub's rule again */
+    setRule(endpointNodeId: EndpointId, rule: SpinalTimeSeriesRule | null): Promise<SpinalTimeSeriesRuleState>;
+    /** the counters of the time series of the hub (/etc/Status, written once a minute; null until then) */
+    getHubCounters(): Promise<any>;
     /**
      * @param {EndpointId} endpointNodeId
      * @returns {Promise<boolean>}

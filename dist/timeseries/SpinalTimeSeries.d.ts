@@ -4,6 +4,7 @@ import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interf
 import { SpinalTimeSeriesArchive } from './SpinalTimeSeriesArchive';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 import { type NativeStore } from './native';
+import type { SpinalTimeSeriesBucket, SpinalTimeSeriesReducedRead, SpinalTimeSeriesReducedSpan, SpinalTimeSeriesRule, SpinalTimeSeriesRuleState } from '../interfaces/SpinalTimeSeriesLong';
 /**
  * @class SpinalTimeSeries
  * @property {Str} id
@@ -119,6 +120,38 @@ export declare class SpinalTimeSeries<V extends SpinalTimeSeriesValue = number> 
      * up to end, or now if earlier.
      */
     getDurations(start: number | string | Date, end?: number | string | Date): Promise<SpinalDateDuration<V>[]>;
+    /**
+     * Buckets of `width` ms (default 15 minutes; '15m', '1h' or ms, dividing a day) from start to end: count, min, max,
+     * first, last, mean of the values of each. On a hub keeping the past reduced, folded by the hub, its buckets where
+     * it reduced (never narrower than them); for a series of days or on an older hub, folded here from the values. A
+     * text series has none.
+     */
+    getBuckets(start: number | string | Date, end?: number | string | Date, width?: number | string): Promise<SpinalTimeSeriesBucket[]>;
+    /**
+     * The range as the hub keeps it, said as such: the values where it has them, the buckets where it reduced the past
+     * (numbers), the changes where it kept them (booleans, texts: given as values), and the parts reduced. resolution
+     * 'raw': the values at full resolution only; 'buckets': buckets over the whole range (step: their width). A series
+     * of days or a hub that reduces nothing: every value, no part reduced. getFromIntervalTime is unchanged: on a
+     * reduced range it gives one point per bucket (the last value, at its date), and getReducedSpans says where.
+     */
+    getFromIntervalTimeReduced(start: number | string | Date, end?: number | string | Date, options?: {
+        resolution?: 'auto' | 'raw' | 'buckets';
+        step?: number | string;
+    }): Promise<SpinalTimeSeriesReducedRead<V>>;
+    /** the parts of the range the hub keeps reduced, in date order (none for a series of days or on an older hub) */
+    getReducedSpans(start?: number | string | Date, end?: number | string | Date): Promise<SpinalTimeSeriesReducedSpan[]>;
+    /** the rule of the series kept by the hub, the levels it follows, the days kept */
+    getRule(): Promise<SpinalTimeSeriesRuleState>;
+    /**
+     * Gives the series kept by the hub its own rule (e.g. `{ fullDays: 1, width1: '1m' }`, `{ neverReduced: true }`);
+     * resolves once the hub follows it, rejects when it refused it (the series keeps its rule). The maxDay of the series
+     * is not part of it.
+     */
+    setRule(rule: SpinalTimeSeriesRule): Promise<SpinalTimeSeriesRuleState>;
+    /** the hub's rule again */
+    clearRule(): Promise<SpinalTimeSeriesRuleState>;
+    /** the rule, the levels followed and the counters of the series (values added, refused, segments by width) */
+    getInfo(): Promise<any>;
     /**
      * The UTC days with values (the start of each), sorted, from start to end: what `getArchive().getDates()` listed,
      * for both kinds of series.

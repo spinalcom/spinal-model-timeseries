@@ -52,7 +52,23 @@ import {
   valueAs,
   valueTypeFor,
   valueTypeOf,
+  BUCKET_WIDTH,
+  hubHasLongRetention,
+  hubTimeSeriesCounters,
+  nativeAddMany,
+  nativeBuckets,
+  nativeClearRule,
+  nativeGetRule,
+  nativeReducedRead,
+  nativeSetRule,
 } from './native';
+import type {
+  SpinalTimeSeriesAddResult,
+  SpinalTimeSeriesBucket,
+  SpinalTimeSeriesReducedRead,
+  SpinalTimeSeriesRule,
+  SpinalTimeSeriesRuleState,
+} from '../interfaces/SpinalTimeSeriesLong';
 
 type EndpointId = string;
 
@@ -254,6 +270,100 @@ export class SpinalServiceTimeseries {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Adds values to the series of many endpoints at once, each created if needed (its type from its first value, as
+   * insertFromEndpoint). On a hub keeping the past reduced (hubHasLongRetention), the values of the series kept by
+   * the hub go as one command B a group and the result of each item says what the hub took and why it refused the
+   * rest (reason: 'wrong-kind', 'over-rate', 'over-disk-budget', 'reduced-day', ...). Elsewhere each value is
+   * inserted as insertFromEndpoint does. An endpoint whose series cannot be had: code -1, reason 'failed'.
+   */
+  public async insertManyFromEndpoints(
+    items: { endpointNodeId: EndpointId; values: SpinalDateValue<number | boolean | string>[] }[]
+  ): Promise<(SpinalTimeSeriesAddResult & { endpointNodeId: EndpointId })[]> {
+    const series = await Promise.all(
+      items.map((item) =>
+        item.values.length === 0
+          ? this.getTimeSeries(item.endpointNodeId).catch((): undefined => undefined)
+          : this.getOrCreateTimeSeries(item.endpointNodeId, valueTypeFor(item.values[0].value)).catch(
+              (error: Error) => error
+            )
+      )
+    );
+    const out: (SpinalTimeSeriesAddResult & { endpointNodeId: EndpointId })[] = [];
+    const toAdd: { index: number; timeSeries: any; values: SpinalDateValue<any>[] }[] = [];
+    items.forEach((item, index) => {
+      const ts = series[index];
+      if (ts instanceof Error || (ts === undefined && item.values.length > 0)) {
+        const error = ts instanceof Error ? ts : new Error('endpoint have no timeseries');
+        out[index] = { endpointNodeId: item.endpointNodeId, taken: 0, refused: item.values.length, code: -1, reason: 'failed', error };
+      } else if (item.values.length === 0) {
+        out[index] = { endpointNodeId: item.endpointNodeId, taken: 0, refused: 0, code: 0, reason: 'taken' };
+      } else toAdd.push({ index, timeSeries: ts, values: item.values });
+    });
+    const results = await nativeAddMany(toAdd.map((t) => ({ timeSeries: t.timeSeries, values: t.values })));
+    results.forEach((r, k) => (out[toAdd[k].index] = { endpointNodeId: items[toAdd[k].index].endpointNodeId, ...r }));
+    return out;
+  }
+
+  /**
+   * insertManyFromEndpoints for series at hand: the values of each series (converted and rounded as insert does), in
+   * one command B a group on a hub with the long retention; the result of each item.
+   */
+  public insertMany(
+    items: { timeSeries: SpinalTimeSeries<any>; values: SpinalDateValue<number | boolean | string>[] }[]
+  ): Promise<SpinalTimeSeriesAddResult[]> {
+    return nativeAddMany(items);
+  }
+
+  /** whether the hub keeps the past of its series reduced, and takes rules and batches (SpinalHub "timeseries-batch") */
+  public hubHasLongRetention(): boolean {
+    return hubHasLongRetention();
+  }
+
+  /**
+   * Buckets of the series of the endpoint over the interval (see SpinalTimeSeries.getBuckets): folded by the hub on a
+   * hub with the long retention, here elsewhere.
+   */
+  public async getBuckets(
+    endpointNodeId: EndpointId,
+    timeSeriesIntervalDate: TimeSeriesIntervalDate,
+    width: number | string = BUCKET_WIDTH
+  ): Promise<SpinalTimeSeriesBucket[]> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    if (!timeSeries) throw new Error('endpoint have no timeseries');
+    return nativeBuckets(timeSeries, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end, width);
+  }
+
+  /** the values and buckets of the series of the endpoint as the hub keeps them (SpinalTimeSeries.getFromIntervalTimeReduced) */
+  public async getDataReduced<V extends SpinalTimeSeriesValue = number>(
+    endpointNodeId: EndpointId,
+    timeSeriesIntervalDate: TimeSeriesIntervalDate,
+    options: { resolution?: 'auto' | 'raw' | 'buckets'; step?: number | string } = {}
+  ): Promise<SpinalTimeSeriesReducedRead<V>> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    if (!timeSeries) throw new Error('endpoint have no timeseries');
+    return nativeReducedRead(timeSeries, timeSeriesIntervalDate.start, timeSeriesIntervalDate.end, options);
+  }
+
+  /** the rule of the series of the endpoint (a series kept by the hub) */
+  public async getRule(endpointNodeId: EndpointId): Promise<SpinalTimeSeriesRuleState> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    if (!timeSeries) throw new Error('endpoint have no timeseries');
+    return nativeGetRule(timeSeries);
+  }
+
+  /** gives the series of the endpoint its own rule (SpinalTimeSeries.setRule); null: the hub's rule again */
+  public async setRule(endpointNodeId: EndpointId, rule: SpinalTimeSeriesRule | null): Promise<SpinalTimeSeriesRuleState> {
+    const timeSeries = await this.getTimeSeries(endpointNodeId);
+    if (!timeSeries) throw new Error('endpoint have no timeseries');
+    return rule === null ? nativeClearRule(timeSeries) : nativeSetRule(timeSeries, rule);
+  }
+
+  /** the counters of the time series of the hub (/etc/Status, written once a minute; null until then) */
+  public getHubCounters(): Promise<any> {
+    return hubTimeSeriesCounters();
   }
 
   /**

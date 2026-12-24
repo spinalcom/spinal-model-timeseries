@@ -116,6 +116,50 @@ A series kept by the hub holds numbers, booleans or texts (SpinalHub feature
   the hub for a series it keeps). The value before start counts from start;
   the last one holds up to end, or now if earlier.
 
+### The past kept reduced (not released, SpinalHub naming `timeseries-batch`)
+
+A hub of the long retention keeps every value for 31 days, then 15-minute
+buckets up to a year, then 1-hour buckets (booleans and texts: their changes).
+It needs spinal-core-connectorjs with the long retention (`TimeSeries.read`);
+nothing changes for a program that does not call the methods below.
+
+- `getFromIntervalTime` is unchanged: over reduced days it gives one point a
+  bucket (the last value, at its date). `getReducedSpans(start, end)` says
+  which parts are reduced (`{ from, to, width, form }`, width -1: changes).
+- `getBuckets(start, end, width = '15m')` on a series,
+  `service.getBuckets(endpointId, interval, width)`: `{ start, width, count,
+  min, max, first, last, mean }` per bucket. Folded by the hub on such a hub
+  (never narrower than what it keeps), folded here for a series of days or on
+  an older hub: the same result where nothing is reduced.
+
+  ```js
+  const hours = await service.getBuckets(id, service.getDateFromLastDays(90), '1h');
+  ```
+- `getFromIntervalTimeReduced(start, end, { resolution, step })`,
+  `service.getDataReduced(endpointId, interval, options)`: `{ values, buckets,
+  reduced }`, the values where the hub has them and the buckets where it
+  reduced (`resolution: 'raw'` the values only, `'buckets'` buckets over the
+  whole range).
+- `getRule()`, `setRule({ fullDays, width1, until1Days, width2, sealHours,
+  neverReduced })`, `clearRule()` on a series kept by the hub,
+  `service.getRule(id)` / `service.setRule(id, rule | null)`: the rule of the
+  series; `setRule` rejects when the hub refuses it. `maxDay` is not part of
+  it. On an older hub they reject with the connector's error (`code:
+  'unsupported'`); a series of days has no rule.
+
+  ```js
+  await service.setRule(id, { fullDays: 1, width1: '1m' }); // a fast series
+  ```
+- `service.insertManyFromEndpoints([{ endpointNodeId, values: [{ date, value
+  }] }])` and `service.insertMany([{ timeSeries, values }])`: the values of many
+  series in one command on such a hub, converted and rounded as `insert`; one
+  result per item `{ taken, refused, code, reason, error? }` (`reason`:
+  `'taken'`, `'wrong-kind'`, `'over-rate'`, `'over-disk-budget'`,
+  `'reduced-day'`, ...; `'failed'` for an endpoint without a series). On an
+  older hub each value is inserted as `insertFromEndpoint` does.
+- `service.getHubCounters()`: the time-series counters of the hub (once a
+  minute), `service.hubHasLongRetention()`.
+
 ## Test
 
 With a real hub for the tests of the series kept by the hub (skipped without):

@@ -1,6 +1,7 @@
 import { Lst, Val } from 'spinal-core-connectorjs';
 import type { SpinalDateDuration, SpinalDateValue } from '../interfaces/SpinalDateValue';
 import type { SpinalTimeSeriesValue, SpinalTimeSeriesValueType } from '../interfaces/SpinalTimeSeriesValueType';
+import type { SpinalTimeSeriesAddResult, SpinalTimeSeriesBucket, SpinalTimeSeriesReducedRead, SpinalTimeSeriesReducedSpan, SpinalTimeSeriesRule, SpinalTimeSeriesRuleState } from '../interfaces/SpinalTimeSeriesLong';
 import { SpinalTimeSeriesArchiveDay } from './SpinalTimeSeriesArchiveDay';
 export declare const DAY = 86400000;
 /** the part of the TimeSeries model of spinal-core-connectorjs this library uses */
@@ -33,6 +34,22 @@ export interface NativeStore {
     /** the decimals the hub rounds to (spinal-core-connectorjs with timeseries-decimals; none before) */
     decimals?: number;
     setDecimals?(decimals: number): void;
+    read?(start: number, end: number, options?: {
+        resolution?: 'auto' | 'raw' | 'buckets';
+        step?: number | string;
+    }): Promise<{
+        values: SpinalDateValue<any>[];
+        rows: SpinalTimeSeriesBucket[];
+        reduced: SpinalTimeSeriesReducedSpan[];
+    }>;
+    rowsGen?(start: number, end: number, options?: {
+        step?: number | string;
+    }): AsyncIterableIterator<SpinalTimeSeriesBucket>;
+    reducedSpans?(start: number, end: number): Promise<SpinalTimeSeriesReducedSpan[]>;
+    getRule?(): Promise<SpinalTimeSeriesRuleState>;
+    setRule?(rule: SpinalTimeSeriesRule): Promise<SpinalTimeSeriesRuleState>;
+    clearRule?(): Promise<SpinalTimeSeriesRuleState>;
+    info?(): Promise<any>;
 }
 /**
  * value rounded to decimals as the hub does (SpinalHub TimeSeries::round_to): half away from zero; -1, NaN, the
@@ -123,3 +140,49 @@ export declare class NativeArchiveView {
     /** the hub drops the days older than maxDay itself */
     purgeArchive(): void;
 }
+/** the default width of the buckets: 15 minutes */
+export declare const BUCKET_WIDTH = 900000;
+/**
+ * Whether the hub keeps the past of its series reduced and takes their rules and B (it names "timeseries-batch") and
+ * the connector reads it (TimeSeries.hasLongRetention).
+ */
+export declare function hubHasLongRetention(): boolean;
+/** a width of buckets in ms ('15m', '1h', '900s', '500ms' or ms), dividing a day */
+export declare function widthOf(width: number | string): number;
+/**
+ * The values folded into buckets of `width` ms as the hub folds them (count with the NaN, min / max / first / last /
+ * mean of the others; a boolean 1 / 0), in date order: for a series of days (1.x) and a hub without the long retention.
+ */
+export declare function foldBuckets(values: SpinalDateValue<any>[], width: number): SpinalTimeSeriesBucket[];
+/**
+ * The buckets of `width` ms from start to end: folded by the hub (its buckets where it reduced, never narrower than
+ * them) on a hub with the long retention, folded here from the values elsewhere (a series of days, an older hub or
+ * connector). A text series has none.
+ */
+export declare function nativeBuckets(timeSeries: unknown, start: number | string | Date, end: number | string | Date, width?: number | string): Promise<SpinalTimeSeriesBucket[]>;
+/**
+ * The range as the hub keeps it: the values where it has them, the buckets where it reduced, the parts reduced
+ * (resolution 'raw': the values at full resolution only; 'buckets': buckets over the whole range, of `step` ms). A
+ * series of days or an older hub: every value (no part reduced), or the values folded here for 'buckets'.
+ */
+export declare function nativeReducedRead(timeSeries: unknown, start: number | string | Date, end: number | string | Date, options?: {
+    resolution?: 'auto' | 'raw' | 'buckets';
+    step?: number | string;
+}): Promise<SpinalTimeSeriesReducedRead<any>>;
+/** the parts of the range the hub keeps reduced; none for a series of days or on an older hub (it reduces nothing) */
+export declare function nativeReducedSpans(timeSeries: unknown, start?: number | string | Date, end?: number | string | Date): Promise<SpinalTimeSeriesReducedSpan[]>;
+export declare function nativeGetRule(timeSeries: unknown): Promise<SpinalTimeSeriesRuleState>;
+export declare function nativeSetRule(timeSeries: unknown, rule: SpinalTimeSeriesRule): Promise<SpinalTimeSeriesRuleState>;
+export declare function nativeClearRule(timeSeries: unknown): Promise<SpinalTimeSeriesRuleState>;
+export declare function nativeInfo(timeSeries: unknown): Promise<any>;
+/** the counters of the time series of the hub (null until written; the connector's error on an older hub) */
+export declare function hubTimeSeriesCounters(): Promise<any>;
+/**
+ * Adds the values of many series: one command B a group on a hub with the long retention (the values converted and
+ * rounded as push does), the result of each item; elsewhere each value inserted as insert does (taken: all of them).
+ * The series of days (1.x) are written as insert does too.
+ */
+export declare function nativeAddMany(items: {
+    timeSeries: any;
+    values: SpinalDateValue<any>[];
+}[]): Promise<SpinalTimeSeriesAddResult[]>;
